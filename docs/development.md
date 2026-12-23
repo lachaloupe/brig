@@ -2,10 +2,11 @@
 
 Nothing is installed on the host: only Docker and make are needed.
 Go runs in a `golang` container.
-brig runs in the `brig` image, a privileged container standing in for the machine brig will run on.
+brig runs in the `brig` image, a privileged container standing in for the machine brig will run on, which has gVisor's `runsc` and a root filesystem for the sandboxes (Alpine).
 
 ```sh
 make image           # once, and after changing the Dockerfile
+make run             # a shell in a new sandbox; ARGS='-- uname -a' runs a command instead
 make -j4 lint        # commit messages, shell scripts, generated files, Go code, known vulnerabilities
 make test            # unit tests, with the race detector
 make -j4 e2e         # end-to-end checks in the brig image: e2e/*.sh
@@ -14,3 +15,10 @@ make generate        # after changing a command's arguments
 ```
 
 The CLI is built with [lachaloupe/cli](https://github.com/lachaloupe/cli): each command's flags come from its handler's argument struct, and `cligen` writes `cmd/brig/main.cli.go` from it.
+
+## Layout
+
+- `cmd/brig`: the CLI.
+- `internal/sandbox`: runs a command in gVisor.
+- `internal/workdir`: brig's working files, in `/run/brig`.
+- `e2e/`: end-to-end checks, run by `make e2e`.

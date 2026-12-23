@@ -5,6 +5,7 @@
 #   make lint      check the commit messages, the shell scripts, the generated files and the Go code
 #   make test      the unit tests, with the race detector
 #   make image     build the brig image
+#   make run       a shell in a new sandbox; ARGS='-- uname -a' runs a command instead
 #   make e2e       the end-to-end checks in e2e/, in the brig image; E2E=e2e/cli.sh runs some only
 #   make cover     check the coverage of the last make test and make e2e, together
 #   make go        a shell in the Go container; CMD='go mod tidy' runs a command instead
@@ -31,7 +32,7 @@ GO = @mkdir -p $(GO_MOD_CACHE) $(GO_BUILD_CACHE) && docker run --rm $(DOCKER_FLA
 
 COVER := -cover -covermode=atomic -coverpkg=./...
 
-.PHONY: build generate lint test image e2e cover go
+.PHONY: build generate lint test image run e2e cover go
 
 build:
 	$(GO) go build -o bin/ ./cmd/...
@@ -68,6 +69,10 @@ test:
 
 image:
 	docker build -t $(IMAGE) .
+
+# runsc needs root and real mounts, so the brig image runs privileged.
+run: build
+	docker run --rm $(shell [ -t 0 ] && echo -it || echo -i) --privileged -v $(CURDIR)/bin/brig:/usr/local/bin/brig:ro $(IMAGE) brig run $(ARGS)
 
 # Each check runs in a container of its own, several at once with make -j.
 E2E ?= $(filter-out e2e/lib.sh,$(wildcard e2e/*.sh))

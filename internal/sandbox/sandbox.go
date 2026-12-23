@@ -1,0 +1,197 @@
+// Package sandbox runs a command in a gVisor sandbox: it writes an OCI bundle and runs runsc on it.
+//
+// The sandbox's network is loopback only.
+// Its root filesystem is a directory on the host, mounted read-only under an in-memory layer: the sandbox can change any file, and its changes are gone when it ends.
+// The command runs as the sandbox's root, which is root only in gVisor's kernel, not the host's.
+package sandbox
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/lachaloupe/brig/internal/workdir"
+)
+
+// Config says what a sandbox runs, and with what.
+type Config struct {
+	// Runsc is the path of gVisor's runsc.
+	Runsc string
+	// Work is the directory, which no sandbox reaches, where Run keeps the sandbox's bundle while it runs.
+	Work string
+	// Rootfs is the directory mounted as the sandbox's /.
+	Rootfs string
+	// Args is the command and its arguments.
+	Args []string
+	// Env is the command's environment, as KEY=value.
+	Env []string
+	// Dir is the command's working directory in the sandbox.
+	Dir string
+	// Hostname is the sandbox's host name.
+	Hostname string
+	// ID is the sandbox's ID, a NewID.
+	ID string
+	// TTY, if set, is the caller's terminal: the command runs on a terminal of the sandbox's, connected to it, and Stdin and Stdout are copied to and from it.
+	// Stderr then only has runsc's own errors.
+	TTY *os.File
+	// Debug, if set, is a directory for runsc's debug logs.
+	Debug string
+
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// ExitError is the command's exit status, when it isn't 0.
+type ExitError struct {
+	Code int
+}
+
+func (e *ExitError) Error() string {
+	return fmt.Sprintf("exit status %d", e.Code)
+}
+
+// NewID is a new sandbox ID.
+func NewID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return "brig-" + hex.EncodeToString(b)
+}
+
+// killDelay is how long runsc has to end the sandbox once Run's context ends, before it is killed.
+const killDelay = 10 * time.Second
+
+// Run runs c.Args in a new sandbox and waits for it to end.
+// It returns an *ExitError if the command fails.
+func Run(ctx context.Context, c Config) (err error) {
+	if len(c.Args) == 0 {
+		return errors.New("no command")
+	}
+	rootfs, err := filepath.Abs(c.Rootfs)
+	if err != nil {
+		return err
+	}
+
+	bundle, err := os.MkdirTemp(c.Work, "bundle-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Not over the command's own status.
+		if rerr := workdir.Remove(bundle); err == nil && rerr != nil {
+			err = rerr
+		}
+	}()
+	config, err := json.Marshal(spec(c, rootfs))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "config.json"), config, 0o600); err != nil {
+		return err
+	}
+	// runsc keeps its state about the sandbox here; nothing else uses it.
+	state := filepath.Join(bundle, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		return err
+	}
+
+	args := []string{
+		"--root", state,
+		"--network", "none",
+		// The root filesystem's changes go to memory, never to Rootfs.
+		"--overlay2", "root:memory",
+		// The sandbox gets no cgroup of its own.
+		"--ignore-cgroups",
+	}
+	if c.Debug != "" {
+		args = append(args, "--debug", "--debug-log", filepath.Join(c.Debug, "%COMMAND%.log"))
+	}
+	args = append(args, "run", "--bundle", bundle)
+
+	var cons *console
+	if c.TTY != nil {
+		// runsc crashes at the sandbox's start when it uses the caller's terminal: brig takes the terminal's master from it, and copies it.
+		if cons, err = listenConsole(filepath.Join(bundle, "console.sock")); err != nil {
+			return err
+		}
+		defer cons.Close()
+		args = append(args, "--console-socket", cons.path)
+	}
+
+	cmd := exec.CommandContext(ctx, c.Runsc, append(args, c.ID)...)
+	cmd.Stderr = writerViaPipe(c.Stderr)
+	if cons == nil {
+		cmd.Stdin, cmd.Stdout = readerViaPipe(c.Stdin), writerViaPipe(c.Stdout)
+		if sameFile(c.Stdout, c.Stderr) {
+			// One pipe, as with 2>&1, so that what the command writes stays in order.
+			cmd.Stderr = cmd.Stdout
+		}
+	}
+	// runsc ends the sandbox, its child, when it is interrupted, and dies with brig: with the thread that starts it, which is thus brig's as long as it runs.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = killDelay
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("runsc: %w", err)
+	}
+	if cons != nil {
+		err = waitConsole(cmd, cons, c)
+	} else {
+		err = cmd.Wait()
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 && ctx.Err() == nil {
+		return &ExitError{Code: exit.ExitCode()}
+	}
+	if err != nil {
+		return fmt.Errorf("runsc: %w", err)
+	}
+	return nil
+}
+
+// waitConsole connects c.TTY to the terminal runsc sends on cons, and waits for cmd to end.
+func waitConsole(cmd *exec.Cmd, cons *console, c Config) error {
+	// runsc sends the terminal before it starts the command, or fails without sending it: closing cons then ends receive.
+	received := make(chan *os.File, 1)
+	go func() {
+		master, _ := cons.receive()
+		received <- master
+	}()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	select {
+	case master := <-received:
+		if master == nil {
+			cmd.Cancel()
+			return errors.Join(errors.New("no terminal from it"), <-exited)
+		}
+		defer master.Close()
+		detach, err := attach(c.TTY, c.Stdin, c.Stdout, master)
+		if err != nil {
+			cmd.Cancel()
+			return errors.Join(err, <-exited)
+		}
+		err = <-exited
+		detach()
+		return err
+	case err := <-exited:
+		cons.Close()
+		if master := <-received; master != nil {
+			master.Close()
+		}
+		return err
+	}
+}

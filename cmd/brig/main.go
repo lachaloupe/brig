@@ -4,6 +4,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/lachaloupe/cli"
 )
@@ -11,13 +14,22 @@ import (
 //go:generate go tool cligen
 
 var CLI = cli.Command{
+	// A terminal that closes ends brig as an interrupt does, after it cleans up.
+	Context: func(ctx context.Context) context.Context {
+		ctx, _ = signal.NotifyContext(ctx, syscall.SIGHUP)
+		return ctx
+	},
 	Help: "Runs coding agents in gVisor sandboxes.",
 	Commands: []*cli.Command{
+		{Name: "run", Handler: RunRun},
 		{Name: "version", Handler: RunVersion},
 	},
 }
 
 func main() {
+	// A write to a stdout or stderr that is a pipe its reader closed, such as brig run ... | head, fails rather than kills brig, which then cleans up after its sandbox.
+	// A handler, not SIGPIPE ignored, which runsc would inherit.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	CLI.Main()
 }
 

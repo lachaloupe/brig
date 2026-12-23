@@ -24,6 +24,102 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 		},
 		Commands: []*cli.Command{
 			{
+				Name: "run",
+				Path: "/run",
+				Help: "Runs a command in a new sandbox and exits with its exit status.",
+				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+					s := RunArgs{}
+
+					if p := cmd.Args[0]; p.Value != nil {
+						s.Command = p.Value.([]string)
+					}
+
+					if p := cmd.Args[1]; p.Value != nil {
+						s.Rootfs = p.Value.(string)
+					}
+
+					if p := cmd.Args[2]; p.Value != nil {
+						s.Runsc = p.Value.(string)
+					}
+
+					if p := cmd.Args[3]; p.Value != nil {
+						s.Dir = p.Value.(string)
+					}
+
+					if p := cmd.Args[4]; p.Value != nil {
+						s.Debug = p.Value.(string)
+					}
+
+					if err := (RunRun)(ctx, s); err != nil {
+						return ctx, err
+					}
+
+					ctx = context.WithValue(ctx, cli.Parent{}, "/run")
+					ctx = context.WithValue(ctx, cli.Args("/run"), s)
+					return ctx, nil
+				},
+				Args: []*cli.Arg{
+					{
+						Name: "command",
+						Type: "[]string",
+						Help: "Command to run in the sandbox, and its arguments: the flags after it are its own.",
+						Defaults: []string{
+							"/bin/sh",
+						},
+						Positional: -1,
+						Rest:       true,
+					},
+					{
+						Name: "rootfs",
+						Type: "string",
+						Help: "Directory mounted as the sandbox's root filesystem, read-only under an in-memory layer.",
+						Defaults: []string{
+							"/var/lib/brig/rootfs",
+						},
+						Labels: map[string][]string{
+							"path": {
+								"dir",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+					{
+						Name: "runsc",
+						Type: "string",
+						Help: "gVisor's runsc.",
+						Defaults: []string{
+							"/usr/local/bin/runsc",
+						},
+						Labels: map[string][]string{
+							"path": {
+								"exec",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+					{
+						Name:    "dir",
+						Type:    "string",
+						Aliases: []string{"w"},
+						Help:    "Working directory of the command in the sandbox.",
+						Defaults: []string{
+							"/root",
+						},
+					},
+					{
+						Name: "debug",
+						Type: "string",
+						Help: "Directory for runsc's debug logs.",
+						Labels: map[string][]string{
+							"path": {
+								"dir",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+				},
+			},
+			{
 				Name: "version",
 				Path: "/version",
 				Help: "Prints brig's version.",

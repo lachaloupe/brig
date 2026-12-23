@@ -18,7 +18,7 @@ ok() {
 has() {
 	want=$1 name=$2
 	shift 2
-	got=$(timeout 60 "$@" 2>&1 </dev/null | tr '\n' ' ')
+	got=$(timeout 60 "$@" 2>&1 </dev/null | tr -d '\r' | tr '\n' ' ')
 	case "$got" in
 	*"$want"*) echo "ok    $name" ;;
 	*)
@@ -44,6 +44,19 @@ refused() {
 		fails=$((fails + 1))
 		;;
 	esac
+}
+
+# until_ok COMMAND... waits for the command to succeed, 30 seconds at most.
+until_ok() {
+	tries=0
+	until "$@" >/dev/null 2>&1; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 300 ] || {
+			echo "FAIL  waiting for: $*"
+			exit 1
+		}
+		sleep 0.1
+	done
 }
 
 finish() {
