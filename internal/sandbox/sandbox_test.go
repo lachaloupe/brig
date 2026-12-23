@@ -125,6 +125,7 @@ func checkRemoved(t *testing.T, c Config) {
 func TestRun(t *testing.T) {
 	c := config(t, "args")
 	c.Env = []string{"A=b"}
+	c.Mounts = []Mount{{Source: "/a", Target: "/b"}, {Source: "/c", Target: "/d", ReadOnly: true}}
 	c.Debug = "/debug"
 	var out bytes.Buffer
 	c.Stdout = &out
@@ -153,10 +154,14 @@ func TestRun(t *testing.T) {
 	if !slices.Contains(s.Linux.Namespaces, specs.LinuxNamespace{Type: specs.NetworkNamespace}) {
 		t.Error("no network namespace of its own")
 	}
+	var binds []string
 	for _, m := range s.Mounts {
 		if m.Type == "bind" {
-			t.Errorf("bind mount of %s", m.Source)
+			binds = append(binds, m.Source+":"+m.Destination+":"+strings.Join(m.Options, ","))
 		}
+	}
+	if want := []string{"/a:/b:rbind,rw", "/c:/d:rbind,ro"}; !slices.Equal(binds, want) {
+		t.Errorf("bind mounts %q, want %q", binds, want)
 	}
 }
 

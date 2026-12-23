@@ -44,12 +44,21 @@ type Config struct {
 	// TTY, if set, is the caller's terminal: the command runs on a terminal of the sandbox's, connected to it, and Stdin and Stdout are copied to and from it.
 	// Stderr then only has runsc's own errors.
 	TTY *os.File
+	// Mounts are mounted in the sandbox, after its own.
+	Mounts []Mount
 	// Debug, if set, is a directory for runsc's debug logs.
 	Debug string
 
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+}
+
+// Mount is a file or a directory of the host's in the sandbox.
+type Mount struct {
+	// Source is its path on the host, and Target in the sandbox.
+	Source, Target string
+	ReadOnly       bool
 }
 
 // ExitError is the command's exit status, when it isn't 0.

@@ -35,18 +35,26 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[1]; p.Value != nil {
-						s.Rootfs = p.Value.(string)
+						s.Mount = p.Value.([]string)
 					}
 
 					if p := cmd.Args[2]; p.Value != nil {
-						s.Runsc = p.Value.(string)
+						s.Env = p.Value.([]string)
 					}
 
 					if p := cmd.Args[3]; p.Value != nil {
-						s.Dir = p.Value.(string)
+						s.Rootfs = p.Value.(string)
 					}
 
 					if p := cmd.Args[4]; p.Value != nil {
+						s.Runsc = p.Value.(string)
+					}
+
+					if p := cmd.Args[5]; p.Value != nil {
+						s.Dir = p.Value.(string)
+					}
+
+					if p := cmd.Args[6]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -68,6 +76,16 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						},
 						Positional: -1,
 						Rest:       true,
+					},
+					{
+						Name: "mount",
+						Type: "[]string",
+						Help: "Directories or files of the host mounted in the sandbox: HOST_PATH[:SANDBOX_PATH][:ro|:rw], at the same path and read-write by default.\nWhat the sandbox writes there is on the host, not in the in-memory layer: mount nothing that holds credentials.",
+					},
+					{
+						Name: "env",
+						Type: "[]string",
+						Help: "Variables set in the sandbox's environment: NAME=VALUE.",
 					},
 					{
 						Name: "rootfs",

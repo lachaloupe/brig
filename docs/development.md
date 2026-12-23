@@ -20,5 +20,6 @@ The CLI is built with [lachaloupe/cli](https://github.com/lachaloupe/cli): each 
 
 - `cmd/brig`: the CLI.
 - `internal/sandbox`: runs a command in gVisor.
+- `internal/mount`: the host's files in a sandbox.
 - `internal/workdir`: brig's working files, in `/run/brig`.
 - `e2e/`: end-to-end checks, run by `make e2e`.
