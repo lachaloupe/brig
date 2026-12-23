@@ -165,6 +165,13 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestSpecNetNS(t *testing.T) {
+	s := spec(Config{NetNS: "/net"}, "/rootfs")
+	if !slices.Contains(s.Linux.Namespaces, specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: "/net"}) {
+		t.Errorf("namespaces: %+v", s.Linux.Namespaces)
+	}
+}
+
 func TestRunFails(t *testing.T) {
 	c := config(t, "fail")
 	err := Run(t.Context(), c)

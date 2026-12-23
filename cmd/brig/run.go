@@ -9,8 +9,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lachaloupe/brig/internal/mount"
+	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/sandbox"
 	"github.com/lachaloupe/brig/internal/workdir"
 	"github.com/lachaloupe/cli"
@@ -45,6 +47,28 @@ type RunArgs struct {
 	//cli:default=/root
 	Dir string
 
+	// The sandbox's network: none (loopback only), or tap (a network that leads only to brig, which decides what becomes of each connection).
+	//cli:enum
+	//cli:default=tap
+	Net Net
+
+	// What becomes of what no rule names: allow it, but never to a local address, or deny it.
+	//cli:enum
+	//cli:default=allow
+	Default Default
+
+	// Connections the sandbox may open: host:port, where host is a name, *.name for the names under it, an IP address or *, and port a port or *.
+	// Only a rule that names a single host lets brig connect to it at a local address.
+	AllowTCP []string
+
+	// File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up and connection it opens, with brig's decision.
+	Log string
+
+	// Format of the log: text or json (one object per line).
+	//cli:enum
+	//cli:default=text
+	LogFormat LogFormat
+
 	// Directory for runsc's debug logs.
 	//cli:path=dir
 	Debug string
@@ -61,6 +85,14 @@ func RunRun(ctx context.Context, args RunArgs) error {
 }
 
 func run(ctx context.Context, args RunArgs) (err error) {
+	rules := &policy.Policy{AllowByDefault: args.Default == DefaultAllow}
+	for _, a := range args.AllowTCP {
+		r, err := policy.ParseTCPRule(a)
+		if err != nil {
+			return err
+		}
+		rules.TCP = append(rules.TCP, r)
+	}
 	mounts, err := mount.ParseAll(args.Mount)
 	if err != nil {
 		return err
@@ -83,6 +115,14 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	// Nor may the sandbox write its root filesystem, which is the next one's too.
 	protected = append(protected, args.Rootfs)
 
+	id := sandbox.NewID()
+	log, closeLog, err := openLog(ctx, args)
+	if err != nil {
+		return err
+	}
+	defer closeLog()
+	log = log.With("sandbox", id)
+
 	work, err := workdir.New()
 	if err != nil {
 		return err
@@ -96,7 +136,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, protected); err != nil {
 		return err
 	}
-	return sandbox.Run(ctx, sandbox.Config{
+	c := sandbox.Config{
 		Runsc:    args.Runsc,
 		Work:     work.Path,
 		Rootfs:   args.Rootfs,
@@ -104,14 +144,27 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		Env:      env,
 		Dir:      args.Dir,
 		Hostname: "brig",
-		ID:       sandbox.NewID(),
+		ID:       id,
 		TTY:      tty,
 		Mounts:   mounts,
 		Debug:    args.Debug,
 		Stdin:    cli.Stdin(ctx),
 		Stdout:   cli.Stdout(ctx),
 		Stderr:   cli.Stderr(ctx),
-	})
+	}
+	if args.Net == NetTAP {
+		closeNetwork, err := network(&c, policy.NewSession(rules, id), log)
+		if err != nil {
+			return err
+		}
+		defer closeNetwork()
+	}
+
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", len(rules.TCP), "mounts", args.Mount)
+	start := time.Now()
+	err = sandbox.Run(ctx, c)
+	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
+	return err
 }
 
 // environ is the sandbox's environment: nothing of brig's own but the terminal's type.
@@ -146,5 +199,26 @@ func protectedPaths(args RunArgs) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug}, nil
+	return []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log}, nil
 }
+
+// status is the exit status of a command that ended with err, or -1 if it didn't run, or was killed.
+func status(err error) int {
+	if err == nil {
+		return 0
+	}
+	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok {
+		return exit.Code
+	}
+	return -1
+}
+
+// Default is what becomes of what no rule names.
+type Default string
+
+const (
+	DefaultAllow Default = "allow"
+	DefaultDeny  Default = "deny"
+)
+
+func (Default) Strings() []string { return []string{string(DefaultAllow), string(DefaultDeny)} }

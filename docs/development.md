@@ -22,6 +22,7 @@ The CLI is built with [lachaloupe/cli](https://github.com/lachaloupe/cli): each 
 - `api/decide`: how brig asks what a sandbox may do.
 - `internal/policy`: decides, by rules.
 - `internal/sandbox`: runs a command in gVisor.
+- `internal/gateway`: the other end of a sandbox's network (see [how the network works](how-the-network-works.md)).
 - `internal/mount`: the host's files in a sandbox.
 - `internal/workdir`: brig's working files, in `/run/brig`.
 - `e2e/`: end-to-end checks, run by `make e2e`.

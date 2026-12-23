@@ -41,7 +41,7 @@ func spec(c Config, rootfs string) *specs.Spec {
 				{Type: specs.IPCNamespace},
 				{Type: specs.UTSNamespace},
 				{Type: specs.MountNamespace},
-				{Type: specs.NetworkNamespace},
+				{Type: specs.NetworkNamespace, Path: c.NetNS},
 			},
 		},
 	}

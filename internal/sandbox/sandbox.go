@@ -1,6 +1,6 @@
 // Package sandbox runs a command in a gVisor sandbox: it writes an OCI bundle and runs runsc on it.
 //
-// The sandbox's network is loopback only.
+// The sandbox's network is loopback only, unless it is given a network namespace.
 // Its root filesystem is a directory on the host, mounted read-only under an in-memory layer: the sandbox can change any file, and its changes are gone when it ends.
 // The command runs as the sandbox's root, which is root only in gVisor's kernel, not the host's.
 package sandbox
@@ -44,6 +44,8 @@ type Config struct {
 	// TTY, if set, is the caller's terminal: the command runs on a terminal of the sandbox's, connected to it, and Stdin and Stdout are copied to and from it.
 	// Stderr then only has runsc's own errors.
 	TTY *os.File
+	// NetNS, if set, is the path of a network namespace whose interfaces become the sandbox's, in gVisor's own network stack.
+	NetNS string
 	// Mounts are mounted in the sandbox, after its own.
 	Mounts []Mount
 	// Debug, if set, is a directory for runsc's debug logs.
@@ -114,9 +116,13 @@ func Run(ctx context.Context, c Config) (err error) {
 		return err
 	}
 
+	network := "none"
+	if c.NetNS != "" {
+		network = "sandbox"
+	}
 	args := []string{
 		"--root", state,
-		"--network", "none",
+		"--network", network,
 		// The root filesystem's changes go to memory, never to Rootfs.
 		"--overlay2", "root:memory",
 		// The sandbox gets no cgroup of its own.

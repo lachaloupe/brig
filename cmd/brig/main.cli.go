@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding"
 	"errors"
 
 	"github.com/lachaloupe/cli"
@@ -55,6 +56,26 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[6]; p.Value != nil {
+						s.Net = p.Value.(Net)
+					}
+
+					if p := cmd.Args[7]; p.Value != nil {
+						s.Default = p.Value.(Default)
+					}
+
+					if p := cmd.Args[8]; p.Value != nil {
+						s.AllowTCP = p.Value.([]string)
+					}
+
+					if p := cmd.Args[9]; p.Value != nil {
+						s.Log = p.Value.(string)
+					}
+
+					if p := cmd.Args[10]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[11]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -123,6 +144,70 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Defaults: []string{
 							"/root",
 						},
+					},
+					{
+						Name: "net",
+						Type: "Net",
+						Parse: func(s string) (any, error) {
+							var v Net
+							err := any(&v).(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+							return v, err
+						},
+						Help: "The sandbox's network: none (loopback only), or tap (a network that leads only to brig, which decides what becomes of each connection).",
+						Defaults: []string{
+							"tap",
+						},
+						Choices: cli.EnumChoices(func() any {
+							var v Net
+							return &v
+						}()),
+						Validate: cli.EnumValidate,
+					},
+					{
+						Name: "default",
+						Type: "Default",
+						Parse: func(s string) (any, error) {
+							var v Default
+							err := any(&v).(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+							return v, err
+						},
+						Help: "What becomes of what no rule names: allow it, but never to a local address, or deny it.",
+						Defaults: []string{
+							"allow",
+						},
+						Choices: cli.EnumChoices(func() any {
+							var v Default
+							return &v
+						}()),
+						Validate: cli.EnumValidate,
+					},
+					{
+						Name: "allow-tcp",
+						Type: "[]string",
+						Help: "Connections the sandbox may open: host:port, where host is a name, *.name for the names under it, an IP address or *, and port a port or *.\nOnly a rule that names a single host lets brig connect to it at a local address.",
+					},
+					{
+						Name: "log",
+						Type: "string",
+						Help: "File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up and connection it opens, with brig's decision.",
+					},
+					{
+						Name: "log-format",
+						Type: "LogFormat",
+						Parse: func(s string) (any, error) {
+							var v LogFormat
+							err := any(&v).(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+							return v, err
+						},
+						Help: "Format of the log: text or json (one object per line).",
+						Defaults: []string{
+							"text",
+						},
+						Choices: cli.EnumChoices(func() any {
+							var v LogFormat
+							return &v
+						}()),
+						Validate: cli.EnumValidate,
 					},
 					{
 						Name: "debug",

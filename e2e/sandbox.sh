@@ -9,7 +9,7 @@ has 'gVisor' "gVisor's kernel" brig run dmesg
 has 'uid=0(root)' 'root in the sandbox' brig run id
 has '/etc' 'working directory' brig run -w /etc pwd
 # shellcheck disable=SC2016
-has ' 1 ' 'loopback only' brig run sh -c 'echo " $(grep -c : /proc/net/dev) "; grep -q lo: /proc/net/dev'
+has ' 1 ' 'loopback only' brig run --net none sh -c 'echo " $(grep -c : /proc/net/dev) "; grep -q lo: /proc/net/dev'
 
 export SECRET=s3cret
 has ' 0 ' "brig's environment stays out" sh -c 'brig run env | grep -c s3cret | sed "s/.*/ & /"'
@@ -19,7 +19,7 @@ ok 'and none on the host' sh -c 'test ! -e /var/lib/brig/rootfs/etc/changed && t
 # To a file, after what is already there; from a file, from where its reader is.
 {
 	echo before
-	brig run sh -c 'echo out; echo err >&2'
+	brig run --log /dev/null sh -c 'echo out; echo err >&2'
 	echo after
 } >/tmp/out 2>&1
 has 'before out err after ' 'output to a file, in order' cat /tmp/out
