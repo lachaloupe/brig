@@ -39,6 +39,9 @@ func (p *Policy) Decide(_ context.Context, op decide.Op) (decide.Decision, error
 		return p.request(op), nil
 	case decide.KindSSH:
 		return p.ssh(op), nil
+	case decide.KindAction:
+		// Whoever declared it allows it, with the arguments its parameters do.
+		return decide.Decision{Allow: true, Reason: "action"}, nil
 	}
 	return decide.Decision{Reason: "unknown kind " + op.Kind}, nil
 }

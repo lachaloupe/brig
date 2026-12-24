@@ -36,6 +36,8 @@ brig decides on the connection, by its name and port, while the sandbox's SYN wa
 
 A name of `--socket`'s leads to its Unix socket instead of what the host's DNS finds: the sandbox itself has none of the host's, and gVisor lets it connect to none in a mount.
 
+With `--actions`, `brig.internal` is brig itself, on port 80: it serves the [actions](actions.md) there, and asks the decider about each call, not about the connection.
+
 ## HTTP and HTTPS
 
 For HTTPS, brig ends the TLS with a certificate for the name, from the sandbox's CA (package [internal/proxy](../internal/proxy)).

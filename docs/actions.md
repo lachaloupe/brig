@@ -1,0 +1,92 @@
+# Actions
+
+An action is an operation that the sandbox asks brig for by name, with arguments, and that brig does itself, with its own credentials: an SSH command of exact words, or an HTTP request.
+The sandbox says what it wants; the action, which it can't change, makes the request.
+Prefer an action to an SSH rule, or to a rule on a request's body, for what matters: there is nothing to parse, and so nothing to hide in an encoding.
+
+`--actions FILE`, once or more, declares them:
+
+```yaml
+actions:
+  restart:
+    description: Restart a service on a web host.
+    params:
+      host:    {enum: [web1, web2]}
+      service: {enum: [nginx, app]}
+    ssh: {to: "deploy@{host}", argv: [sudo, systemctl, restart, "{service}"]}
+
+  install:
+    description: Install packages on web1.
+    params:
+      packages: {type: array, items: {enum: [nginx, curl, jq]}, minItems: 1}
+    ssh: {to: root@web1, argv: [apt-get, install, -y, --, "{packages...}"]}
+
+  open-pr:
+    description: Open a pull request from the agent's branch.
+    params:
+      title:  {maxLength: 200}
+      branch: {pattern: "agent/[a-z0-9-]+"}
+    http:
+      url: https://api.github.com/repos/acme/app/pulls
+      json: {title: "{title}", head: "{branch}", base: main}
+```
+
+## Parameters
+
+A parameter is a JSON Schema, of a few keywords: `type` (string by default, integer, number, boolean or array), `description`, `enum`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`, `items`, `minItems` and `maxItems`; and `optional: true`, for one that may be left out.
+A `pattern` must match the whole argument.
+
+`{name}` is an argument, in:
+
+- a word of `argv`, which the server's shell gets quoted, as one word; `{name...}`, as a whole word, is an array's items, each a word.
+  An argument that starts a word can't start with `-`, and be an option, unless its parameter has a `pattern`, an `enum` or a `minimum`: see that they leave out the options you don't want.
+- `url`, escaped, so that it stays one query value, or in one path segment: brig refuses an empty one there, and any that a server could take for `.` or `..`.
+- the values of `header`, `form` and `json`, where a string that is only `{name}` is the argument, of its type.
+
+Only a parameter with an `enum` may say which server.
+An optional argument that isn't given is nothing where it is all there is, a word, a JSON value or a form's field, and empty elsewhere.
+
+## What they do
+
+- `ssh` runs `argv` on the server `to`, `USER@HOST[:PORT]`, with brig's SSH credentials, as for [`--allow-ssh`](network.md), and may give it `stdin`.
+  With `script`, the server's `sh` runs that script, as it is, with `argv` as its arguments (`$1`, ...): the logic is yours, and the sandbox's arguments are only data.
+- `http` makes the request, signed by the plugin that signs for its host, if any (`--header`, `--plugin`).
+  Its `method` is `GET`, or `POST` with a body, unless it says otherwise.
+  It follows no redirect.
+- `timeout` is how long an action may take, 5 minutes by default.
+  It ends too if the sandbox stops waiting for it, which doesn't undo what it did, nor stop what a server still does: have a long command limit itself, with `timeout`.
+
+The servers are yours: brig connects to them even at a local address.
+What they answer goes to the sandbox: one that repeats a request's headers gives it the credential.
+
+## For the sandbox
+
+The sandbox finds the actions at `http://brig.internal/`:
+
+```sh
+curl -sS http://brig.internal/actions                # the actions, and the JSON Schemas of their arguments
+curl -sS http://brig.internal/actions/restart -d '{"host": "web1", "service": "nginx"}'
+claude mcp add --transport http brig http://brig.internal/mcp
+```
+
+A call answers with what came of it: `ok`, and an SSH command's `exit_status`, `stdout` and `stderr`, or an HTTP response's `status`, `content_type` and `body`, up to 1 MiB of each.
+When brig can't do it, brig's log says why, not the answer.
+
+The `--allow-*` rules and `--default` allow every action, as declared.
+Rules as expressions and [deciders](deciders.md) may decide otherwise, on `op.action.name` and `op.action.args`.
+
+The log has each call, with its arguments and what it does:
+
+```
+level=INFO msg=action action=restart op=2 args="{\"host\":\"web1\",\"service\":\"nginx\"}" does="deploy@web1 sudo systemctl restart nginx" reason=action decision=allow
+```
+
+A script is there by its digest.
+
+## Examples
+
+- [apt on another host](../examples/actions/apt.yaml): update its package lists, and install packages and add repositories of a few, as root, without the agent being root there.
+  An SSH rule such as `root@web1 exec apt-get install -y **` would let the agent add apt's options, such as `-o APT::Update::Pre-Invoke::=CMD`, which runs anything as root.
+- [Inspecting another host as root, through a view](../examples/actions/inspect.yaml): read, list, find and search its system's files but not its homes, or its homes and nothing else.
+  The script checks what it opened, not the path it was given, so symlinks, `..`, and files swapped while it looks lead nowhere the view doesn't show.
+  A home's file hard-linked elsewhere, or users' data in other places, such as `/tmp`, are the system's to it.

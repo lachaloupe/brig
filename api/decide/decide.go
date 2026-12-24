@@ -20,6 +20,8 @@ const (
 	KindHTTP = "http"
 	// KindSSH is a request on a connection brig inspects as SSH.
 	KindSSH = "ssh"
+	// KindAction is an action the sandbox calls: allowed, brig does it.
+	KindAction = "action"
 )
 
 // Op is an operation of the sandbox's.
@@ -31,12 +33,21 @@ type Op struct {
 	Kind    string `json:"kind"`
 	// Host is the name the sandbox resolved, in lower case and without a final dot, or the IP address it dialed; for DNS, the name it looks up.
 	Host string `json:"host"`
-	// Port is the port the sandbox connects to; 0 for DNS.
+	// Port is the port the sandbox connects to; 0 for DNS and actions.
 	Port uint16  `json:"port"`
 	HTTP *HTTPOp `json:"http,omitempty"`
 	// API is what an HTTP or SSH request is, as brig's plugins tell, and who signs it: its fields are empty if none does.
 	API *APIOp `json:"api,omitempty"`
 	SSH *SSHOp `json:"ssh,omitempty"`
+	// Action is the action the sandbox calls: Host is then where brig does it.
+	Action *ActionOp `json:"action,omitempty"`
+}
+
+// ActionOp is a call of an action.
+type ActionOp struct {
+	Name string `json:"name"`
+	// Args are the arguments, as the action's parameters allow them.
+	Args map[string]any `json:"args"`
 }
 
 // HTTPOp is an HTTP request.
@@ -117,7 +128,7 @@ const (
 // Decision is a Decider's answer.
 type Decision struct {
 	Allow bool `json:"allow"`
-	// Reason says why, for the log, and for the sandbox when an HTTP or SSH request is refused.
+	// Reason says why, for the log, and for the sandbox when an HTTP or SSH request, or an action, is refused.
 	Reason string `json:"reason,omitempty"`
 	// Inspect, for a TCP connection, is how brig inspects it; empty, the connection passes as it is.
 	Inspect string `json:"inspect,omitempty"`
@@ -127,7 +138,7 @@ type Decision struct {
 
 // Result is what came of an operation brig carried out.
 type Result struct {
-	// Status is an HTTP request's status, or an SSH command's exit status, -1 if it had none.
+	// Status is an HTTP request's status, or an SSH command's exit status, -1 if it had none; an action's is that of what it does.
 	Status int `json:"status,omitempty"`
 	// Sent and Received are the bytes the sandbox sent and received: a connection's, an HTTP request's and its response's bodies, or an SSH command's input and output.
 	Sent     int64 `json:"sent"`
@@ -143,7 +154,7 @@ type Decider interface {
 	// Decide decides on op.
 	// An error refuses op.
 	Decide(ctx context.Context, op Op) (Decision, error)
-	// Done tells what came of an allowed op, once it ended: a TCP connection that passed, or an HTTP or SSH request.
+	// Done tells what came of an allowed op, once it ended: a TCP connection that passed, an HTTP or SSH request, or an action.
 	Done(op Op, r Result)
 }
 

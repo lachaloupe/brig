@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lachaloupe/brig/api/decide"
+	"github.com/lachaloupe/brig/internal/action"
 	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/mount"
 	"github.com/lachaloupe/brig/internal/plugins"
@@ -94,6 +95,10 @@ type RunArgs struct {
 
 	// File that keeps the tokens of --oauth for the next sandboxes, by default only as long as this one.
 	Vault string
+
+	// Files of actions: what the sandbox may ask brig to do by name, with arguments, at http://brig.internal/ (and as MCP tools, at /mcp), which brig does with its own credentials.
+	//cli:path=file
+	Actions []string
 
 	// Plugins, that say what the requests are, for the decider, and sign the allowed ones with credentials of their own: PATH, or PATH@sha256:HEX for an executable of that digest only.
 	Plugin []string
@@ -203,6 +208,15 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if args.Vault != "" && len(endpoints) == 0 {
 		return errors.New("--vault is for the tokens of --oauth")
 	}
+	if n.Actions, err = action.Load(args.Actions...); err != nil {
+		return err
+	}
+	if len(n.Actions) > 0 && args.Net != NetTAP {
+		return errors.New("--actions wants --net tap")
+	}
+	for _, a := range n.Actions {
+		usesSSH = usesSSH || a.SSH != nil
+	}
 	// A decider may have brig inspect SSH, or not.
 	var noSSH error
 	if args.Net == NetTAP && (usesSSH || args.Decider != "") {
@@ -303,7 +317,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -354,6 +368,7 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	for _, path := range sockets {
 		paths = append(paths, path)
 	}
+	paths = append(paths, args.Actions...)
 	if usesSSH {
 		paths = append(paths, args.SSHAgent)
 		paths = append(paths, args.SSHKey...)

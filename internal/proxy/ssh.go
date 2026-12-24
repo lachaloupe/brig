@@ -131,32 +131,33 @@ func (s *session) open(local bool, channel string, data []byte) (ssh.Channel, <-
 	if local {
 		u, ctx = &s.local, gateway.WithLocal(ctx)
 	}
-	u.once.Do(func() { u.client, u.err = s.connect(ctx) })
+	u.once.Do(func() { u.client, u.err = s.Connect(ctx, s.user, s.host, s.port) })
 	if u.err != nil {
 		return nil, nil, u.err
 	}
 	return u.client.OpenChannel(channel, data)
 }
 
-// connect logs in to the server, as the sandbox's user.
-func (s *session) connect(ctx context.Context) (*ssh.Client, error) {
-	if s.HostKeys == nil {
+// Connect logs in to host on port as user, with brig's credentials, until ctx ends.
+func (p *SSH) Connect(ctx context.Context, user, host string, port uint16) (*ssh.Client, error) {
+	if p.HostKeys == nil {
 		return nil, errors.New("no SSH credentials")
 	}
+	connected := ctx
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	addr := net.JoinHostPort(s.host, strconv.Itoa(int(s.port)))
-	conn, err := s.Dial(ctx, "tcp", addr)
+	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
+	conn, err := p.Dial(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	context.AfterFunc(s.ctx, func() { conn.Close() })
+	context.AfterFunc(connected, func() { conn.Close() })
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
-		User:              s.user,
-		Auth:              s.Auth,
-		HostKeyCallback:   s.HostKeys,
-		HostKeyAlgorithms: hostKeyAlgorithms(s.HostKeys, addr, conn.RemoteAddr()),
+		User:              user,
+		Auth:              p.Auth,
+		HostKeyCallback:   p.HostKeys,
+		HostKeyAlgorithms: hostKeyAlgorithms(p.HostKeys, addr, conn.RemoteAddr()),
 	})
 	if !stop() {
 		err = errors.Join(err, ctx.Err())

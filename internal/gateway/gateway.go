@@ -68,7 +68,13 @@ type Config struct {
 	Resolve func(ctx context.Context, name string) error
 	// Inspect serves the connections the decider has brig inspect, each until it ends or ctx does, by decide.Decision.Inspect.
 	Inspect map[string]Inspector
+	// Brig, if there is one, serves the connections to brig itself: BrigName, on port 80.
+	// The decider isn't asked about them.
+	Brig Inspector
 }
+
+// BrigName is brig's own name, for the sandbox.
+const BrigName = "brig.internal"
 
 // Inspector serves conn, a connection from the sandbox to host on port.
 type Inspector func(ctx context.Context, conn net.Conn, host string, port uint16)
@@ -81,6 +87,7 @@ type Gateway struct {
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)
 	resolve func(ctx context.Context, name string) error
 	inspect map[string]Inspector
+	brig    Inspector
 	names   *names
 	conns   limit
 	queries limit
@@ -144,6 +151,7 @@ func New(ep stack.LinkEndpoint, c Config) (*Gateway, error) {
 		dial:    c.Dial,
 		resolve: c.Resolve,
 		inspect: c.Inspect,
+		brig:    c.Brig,
 		names:   newNames(),
 		conns:   make(limit, maxConns),
 		queries: make(limit, maxQueries),
@@ -228,6 +236,10 @@ func (g *Gateway) connect(r *tcp.ForwarderRequest) {
 	}
 	defer g.conns.free()
 	host, port := g.target(r.ID().Local.Addr()), r.ID().Local.Port()
+	if g.brig != nil && host == BrigName {
+		g.connectBrig(r, port)
+		return
+	}
 	op, d := g.decider.Decide(g.ctx, decide.Op{Kind: decide.KindTCP, Host: host, Port: port})
 	log := g.log.With("op", op.ID, "host", host, "port", port, "reason", d.Reason)
 	inspect := g.inspect[d.Inspect]
@@ -284,6 +296,20 @@ func (g *Gateway) connect(r *tcp.ForwarderRequest) {
 	sent, received := splice(g.ctx, down, up)
 	log.Info("tcp closed", "sent", sent, "received", received, "duration", time.Since(start).Round(time.Millisecond))
 	g.decider.Done(op, decide.Result{Sent: sent, Received: received, Duration: decide.Since(start)})
+}
+
+func (g *Gateway) connectBrig(r *tcp.ForwarderRequest, port uint16) {
+	if port != 80 {
+		r.Complete(true)
+		return
+	}
+	conn, err := accept(r)
+	if err != nil {
+		g.log.Info("tcp", "host", BrigName, "port", port, "error", err)
+		return
+	}
+	defer conn.Close()
+	g.brig(g.ctx, conn, BrigName, port)
 }
 
 // accept answers the sandbox's SYN.

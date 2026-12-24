@@ -3,7 +3,7 @@
 brig decodes the sandbox's traffic into operations, asks a decider about each, waits for its decision, carries it out, and logs it.
 The `--allow-*` rules are its built-in decider (see [network](network.md)).
 
-An operation is `dns` (a name), `tcp` (a connection), `http` (a request on a connection brig inspects) or `ssh` (a command, shell, subsystem or forward).
+An operation is `dns` (a name), `tcp` (a connection), `http` (a request on a connection brig inspects), `ssh` (a command, shell, subsystem or forward) or `action` (a call of an [action](actions.md)).
 [api/decide](../api/decide/decide.go) says what each has.
 
 ## A decider of your own
@@ -66,7 +66,7 @@ rules:
 
 An expression that fails refuses the operation, and the log says why, since the sandbox may have made it fail:
 
-- start a `when` with the kind it is about, as `op.http` is there for `http` only, and `op.ssh` for `ssh`;
+- start a `when` with the kind it is about, as `op.http` is there for `http` only, `op.ssh` for `ssh`, and `op.action` for `action`;
 - `op.http.?json.?x.orValue(false)` reads a field that may not be there.
 
 `op.http.json` is the request's body, whatever its `Content-Type` says.

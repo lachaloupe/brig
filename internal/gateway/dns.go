@@ -73,6 +73,12 @@ func (g *Gateway) lookup(name string) (netip.Addr, dnsmessage.RCode) {
 		g.log.Info("dns", "name", name, "decision", "deny", "reason", "not a host's name")
 		return netip.Addr{}, dnsmessage.RCodeNameError
 	}
+	if g.brig != nil && name == BrigName {
+		if addr, ok := g.names.give(name); ok {
+			return addr, dnsmessage.RCodeSuccess
+		}
+		return netip.Addr{}, dnsmessage.RCodeServerFailure
+	}
 	op, d := g.decider.Decide(g.ctx, decide.Op{Kind: decide.KindDNS, Host: name})
 	log := g.log.With("op", op.ID, "name", name, "reason", d.Reason)
 	if !d.Allow {

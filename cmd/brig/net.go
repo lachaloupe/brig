@@ -6,16 +6,20 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/lachaloupe/brig/api/decide"
+	"github.com/lachaloupe/brig/internal/action"
 	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/proxy"
 	"github.com/lachaloupe/brig/internal/sandbox"
 	"github.com/lachaloupe/brig/internal/vault"
+	"golang.org/x/crypto/ssh"
 )
 
 // Net is what the sandbox's network leads to.
@@ -70,6 +74,7 @@ type netConfig struct {
 	Plugins plugins.Set
 	Sockets gateway.Sockets
 	Vault   *vault.Vault
+	Actions action.Set
 	// ReadJSON has brig read the HTTP requests' bodies for the decider.
 	ReadJSON bool
 }
@@ -80,6 +85,30 @@ func (n netConfig) pass(ctx context.Context, network, address string) (net.Conn,
 		return nil, errors.New("the sandbox would get the tokens of --oauth: have brig inspect this connection")
 	}
 	return n.Sockets.Dial(ctx, network, address)
+}
+
+// actions serves the actions, on servers of the operator's choice, which may be at local addresses.
+func (n netConfig) actions(proxied *proxy.SSH) gateway.Inspector {
+	server := &action.Server{
+		Actions: n.Actions,
+		Decider: n.Decider,
+		Log:     n.Log,
+		Runner: &action.Runner{
+			SSH: func(ctx context.Context, user, host string, port uint16) (*ssh.Client, error) {
+				return proxied.Connect(gateway.WithLocal(ctx), user, host, port)
+			},
+			HTTP: &http.Transport{
+				DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+					return n.Sockets.Dial(gateway.WithLocal(ctx), network, address)
+				},
+				ForceAttemptHTTP2:   true,
+				TLSHandshakeTimeout: 10 * time.Second,
+				DisableKeepAlives:   true,
+			},
+			Plugins: n.Plugins,
+		},
+	}
+	return func(ctx context.Context, conn net.Conn, _ string, _ uint16) { proxy.ServeHandler(ctx, conn, server) }
 }
 
 // network gives c's sandbox a network, whose gateway lets through what n's decider allows.
@@ -97,7 +126,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(certs, trust(ca), 0o644); err != nil {
 		return nil, err
 	}
-	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Sockets: n.Sockets, Plugins: n.Plugins, Vault: n.Vault, ReadJSON: n.ReadJSON}
+	web := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Sockets: n.Sockets, Plugins: n.Plugins, Vault: n.Vault, ReadJSON: n.ReadJSON}
 
 	sshCA, err := proxy.NewSSHCA()
 	if err != nil {
@@ -107,28 +136,32 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
 		return nil, err
 	}
-	ssh := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys, Plugins: n.Plugins}
+	proxied := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys, Plugins: n.Plugins}
 
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)
 	if err != nil {
 		return nil, err
 	}
-	g, err := gateway.New(link, gateway.Config{
+	config := gateway.Config{
 		Decider: n.Decider,
 		Log:     n.Log,
 		Dial:    n.pass,
 		Resolve: n.Sockets.Resolve,
 		Inspect: map[string]gateway.Inspector{
 			decide.InspectHTTP: func(ctx context.Context, conn net.Conn, host string, port uint16) {
-				http.Serve(ctx, conn, host, port, false)
+				web.Serve(ctx, conn, host, port, false)
 			},
 			decide.InspectHTTPS: func(ctx context.Context, conn net.Conn, host string, port uint16) {
-				http.Serve(ctx, conn, host, port, true)
+				web.Serve(ctx, conn, host, port, true)
 			},
-			decide.InspectSSH: ssh.Serve,
+			decide.InspectSSH: proxied.Serve,
 		},
-	})
+	}
+	if len(n.Actions) > 0 {
+		config.Brig = n.actions(proxied)
+	}
+	g, err := gateway.New(link, config)
 	if err != nil {
 		closeTAP()
 		return nil, err

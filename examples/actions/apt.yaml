@@ -1,0 +1,38 @@
+# apt on web1, as root, without the agent being root there: it may update the package lists, install a few packages, and add a few repositories.
+#
+# An SSH rule such as "root@web1 exec apt-get install -y **" would let the agent add apt's options, such as -o APT::Update::Pre-Invoke::=CMD, which runs anything as root: actions take arguments as data only.
+actions:
+  apt-update:
+    description: Update web1's package lists.
+    ssh: {to: root@web1, argv: [apt-get, update]}
+
+  apt-install:
+    description: Install packages on web1, of a few.
+    params:
+      packages: {type: array, items: {enum: [curl, htop, jq, nginx]}, minItems: 1, maxItems: 4}
+    ssh:
+      to: root@web1
+      argv: [env, DEBIAN_FRONTEND=noninteractive, apt-get, install, -y, --no-install-recommends, --, "{packages...}"]
+
+  apt-add-repository:
+    description: Add one of a few package repositories to web1, with its signing key.
+    params:
+      repository: {enum: [docker, nodesource]}
+    ssh:
+      to: root@web1
+      argv: ["{repository}"]
+      # The repositories are the operator's: the agent names one.
+      script: |
+        set -eu
+        case $1 in
+        docker)
+          key=https://download.docker.com/linux/debian/gpg
+          line='deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable' ;;
+        nodesource)
+          key=https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+          line='deb [signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.com/node_22.x nodistro main' ;;
+        esac
+        mkdir -p /etc/apt/keyrings /etc/apt/sources.list.d
+        curl -fsSL -o "/etc/apt/keyrings/$1.asc" "$key"
+        printf '%s\n' "$line" >"/etc/apt/sources.list.d/$1.list"
+        echo "added $1"

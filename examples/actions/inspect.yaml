@@ -1,0 +1,117 @@
+# Inspecting web1 as root, through one of two views: the system, everything but the homes, or the homes, and nothing else.
+#
+# The agent gives a path; the script, which is the operator's, opens it, then checks what it opened, not the path it was given: symlinks, "..", and files swapped while it looks lead nowhere the view doesn't show.
+# It reads regular files only (no devices, such as the disk under the homes), never a process's memory, environment or files through /proc, nor the kernel's memory.
+#
+# What it can't tell: a home's file hard-linked elsewhere is there too (Linux's fs.protected_hardlinks keeps users from linking files they don't own), and other places users' data lands, such as /tmp, /var/mail, swap or containers' layers, are the system's to it.
+# For a tighter system view, check for the directories it shows (/etc, /var/log, ...) instead of those it hides.
+actions:
+  system-read:
+    description: Read a file of web1's system, as root, but not of a home.
+    params: {path: {pattern: "/.*"}}
+    ssh:
+      to: root@web1
+      argv: [system, read, "{path}"]
+      script: &inspect |
+        # inspect VIEW OP PATH [ARG]: VIEW is system or homes; OP is read (a file), list (a directory), find (the names under a directory matching ARG, a glob) or search (the lines matching ARG, a regular expression, in the files under a directory).
+        set -eu
+        view=$1 op=$2 path=$3 arg=${4-}
+
+        # The homes: root's, /home, and each user's, one a line, as the kernel resolves them.
+        homes=$({ echo /root; echo /home; awk -F: '$3 >= 1000 && $6 != "" { print $6 }' /etc/passwd; } |
+          while IFS= read -r h; do readlink -f "$h" || true; done | grep -v '^/*$' | sort -u)
+        in_home() {
+          while IFS= read -r h; do
+            case "$1/" in "$h"/*) return 0 ;; esac
+          done <<H
+        $homes
+        H
+          return 1
+        }
+        # shows says whether the view shows $1, a path as the kernel resolved it.
+        shows() {
+          case "$1/" in /proc/[0-9]*/* | /proc/self/* | /proc/thread-self/* | /proc/kcore/ | /proc/kmsg/ | /proc/vmcore/) return 1 ;; esac
+          if in_home "$1"; then [ "$view" = homes ]; else [ "$view" = system ]; fi
+        }
+
+        # What is checked is what is open, on fd 3: /proc/self/fd/3 is it, whatever its path is now.
+        exec 3<"$path"
+        start=$(readlink /proc/self/fd/3)
+        if ! shows "$start"; then
+          echo "inspect: $start isn't in the $view view" >&2
+          exit 126
+        fi
+        case $op in
+        read)
+          [ -f /proc/self/fd/3 ] || { echo "inspect: $start isn't a file" >&2; exit 1; }
+          cat <&3 ;;
+        list)
+          cd -P /proc/self/fd/3
+          ls -la ;;
+        find | search)
+          case "$start/" in /proc/* | /sys/* | /dev/*) echo "inspect: not in the kernel's files" >&2; exit 1 ;; esac
+          [ -n "$arg" ] || { echo "inspect: $op wants what to look for" >&2; exit 1; }
+          cd -P /proc/self/fd/3
+          # It doesn't walk into the kernel's files, nor, from the system's view, the homes.
+          skip=$(printf '%s\n' /proc /sys /dev)
+          if [ "$view" = system ]; then skip=$(printf '%s\n' "$skip" "$homes"); fi
+          set --
+          while IFS= read -r p; do
+            case "$p/" in "${start%/}"/?*) set -- "$@" -o -path ".${p#"${start%/}"}" ;; esac
+          done <<S
+        $skip
+        S
+          if [ $# -gt 0 ]; then shift; set -- \( "$@" \) -prune -o; fi
+          # Only the files that match are checked, then searched again, as they are open: each as the start was.
+          if [ "$op" = find ]; then set -- "$@" \( -type f -o -type d \) -name "$arg" -print; else set -- "$@" -type f -exec grep -l -e "$arg" {} +; fi
+          timeout 120 find . "$@" 2>/dev/null | while IFS= read -r f; do
+            (
+              exec 4<"$f"
+              real=$(readlink /proc/self/fd/4)
+              shows "$real" || exit 0
+              if [ "$op" = find ]; then
+                printf '%s\n' "$real"
+              elif [ -f /proc/self/fd/4 ]; then
+                timeout 60 grep -n -e "$arg" <&4 | while IFS= read -r line; do printf '%s:%s\n' "$real" "$line"; done
+              fi
+            ) 2>/dev/null || true
+          done ;;
+        *)
+          echo "inspect: no op $op" >&2
+          exit 1 ;;
+        esac
+
+  system-list:
+    description: List a directory of web1's system, as root, but not of a home.
+    params: {path: {pattern: "/.*"}}
+    ssh: {to: root@web1, argv: [system, list, "{path}"], script: *inspect}
+
+  system-find:
+    description: Find the files and directories of web1's system under a directory whose names match a glob, as root, but not in the homes.
+    params: {path: {pattern: "/.*"}, name: {pattern: ".+"}}
+    ssh: {to: root@web1, argv: [system, find, "{path}", "{name}"], script: *inspect}
+
+  system-search:
+    description: Search the files of web1's system under a directory for lines matching a regular expression, as root, but not in the homes.
+    params: {path: {pattern: "/.*"}, pattern: {pattern: ".+"}}
+    ssh: {to: root@web1, argv: [system, search, "{path}", "{pattern}"], script: *inspect}
+
+  homes-read:
+    description: Read a file in one of web1's homes, as root.
+    params: {path: {pattern: "/.*"}}
+    ssh: {to: root@web1, argv: [homes, read, "{path}"], script: *inspect}
+
+  homes-list:
+    description: List a directory in web1's homes (/home, /root, and each user's), as root.
+    params: {path: {pattern: "/.*"}}
+    ssh: {to: root@web1, argv: [homes, list, "{path}"], script: *inspect}
+
+  homes-find:
+    description: Find the files and directories in web1's homes under a directory whose names match a glob, as root.
+    params: {path: {pattern: "/.*"}, name: {pattern: ".+"}}
+    ssh: {to: root@web1, argv: [homes, find, "{path}", "{name}"], script: *inspect}
+
+  homes-search:
+    description: Search the files in web1's homes under a directory for lines matching a regular expression, as root.
+    params: {path: {pattern: "/.*"}, pattern: {pattern: ".+"}}
+    ssh: {to: root@web1, argv: [homes, search, "{path}", "{pattern}"], script: *inspect}

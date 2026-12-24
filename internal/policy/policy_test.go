@@ -148,3 +148,22 @@ func TestSession(t *testing.T) {
 		t.Errorf("a decider that fails: %+v, %+v", b, d)
 	}
 }
+
+func TestAction(t *testing.T) {
+	d, err := (&Policy{}).Decide(t.Context(), decide.Op{Kind: decide.KindAction, Action: &decide.ActionOp{Name: "x"}})
+	if err != nil || !d.Allow {
+		t.Errorf("%+v, %v", d, err)
+	}
+	e := mustExpr(t, &Policy{}, `
+rules:
+  - name: push
+    when: op.kind == "action" && op.action.name == "push"
+    allow: op.action.args.branch.startsWith("agent/")
+`)
+	for branch, want := range map[string]bool{"agent/x": true, "main": false} {
+		d, err := e.Decide(t.Context(), decide.Op{Kind: decide.KindAction, Action: &decide.ActionOp{Name: "push", Args: map[string]any{"branch": branch}}})
+		if err != nil || d.Allow != want {
+			t.Errorf("%s: %+v, %v", branch, d, err)
+		}
+	}
+}

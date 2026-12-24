@@ -102,6 +102,9 @@ func newSandbox(t *testing.T, allowByDefault bool, tcp ...string) *sandbox {
 		Inspect: map[string]Inspector{decide.InspectHTTP: func(_ context.Context, conn net.Conn, host string, port uint16) {
 			fmt.Fprintf(conn, "inspected %s:%d", host, port)
 		}},
+		Brig: func(_ context.Context, conn net.Conn, host string, port uint16) {
+			fmt.Fprintf(conn, "brig %s:%d", host, port)
+		},
 		Resolve: func(_ context.Context, name string) error {
 			switch name {
 			case "nowhere.test":
@@ -487,5 +490,29 @@ func TestInspect(t *testing.T) {
 	}
 	if log := s.log.String(); !strings.Contains(log, "can't inspect https") {
 		t.Errorf("log: %s", log)
+	}
+}
+
+// TestBrig checks that the sandbox reaches brig itself, whatever the decider says, on its port only.
+func TestBrig(t *testing.T) {
+	s := newSandbox(t, false)
+	code, addrs := s.lookup(t, "Brig.internal.", dnsmessage.TypeA)
+	if code != dnsmessage.RCodeSuccess || len(addrs) != 1 {
+		t.Fatalf("%v, %v", code, addrs)
+	}
+	conn, err := s.dial(t, addrs[0], 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if b, err := io.ReadAll(conn); err != nil || string(b) != "brig brig.internal:80" {
+		t.Errorf("%q, %v", b, err)
+	}
+	if conn, err := s.dial(t, addrs[0], 443); err == nil {
+		conn.Close()
+		t.Error("another port: no error")
+	}
+	if done := s.recorder.results(); len(done) != 0 {
+		t.Errorf("the decider was told %+v", done)
 	}
 }

@@ -125,6 +125,17 @@ func (h *handler) serve(ctx context.Context, conn net.Conn) {
 	defer local.CloseIdleConnections()
 	h.public, h.local = h.reverse(signing{h.vault(public)}), h.reverse(signing{h.vault(local)})
 
+	ServeHandler(ctx, conn, h)
+
+	// A request may outlive the server: an upgraded connection's does.
+	h.mu.Lock()
+	h.ended = true
+	h.mu.Unlock()
+	h.active.Wait()
+}
+
+// ServeHandler serves conn, a connection from the sandbox, with h, until it ends or ctx does.
+func ServeHandler(ctx context.Context, conn net.Conn, h http.Handler) {
 	l := newOneConn(conn)
 	srv := &http.Server{
 		Handler:           h,
@@ -132,19 +143,13 @@ func (h *handler) serve(ctx context.Context, conn net.Conn) {
 		ReadHeaderTimeout: time.Minute,
 		IdleTimeout:       5 * time.Minute,
 		MaxHeaderBytes:    256 << 10,
-		// brig refuses OPTIONS * itself, and logs it.
+		// The handler refuses OPTIONS * itself, and logs it.
 		DisableGeneralOptionsHandler: true,
 		ErrorLog:                     log.New(io.Discard, "", 0),
 		BaseContext:                  func(net.Listener) context.Context { return ctx },
 	}
 	defer context.AfterFunc(ctx, func() { srv.Close() })()
 	srv.Serve(l)
-
-	// A request may outlive the server: an upgraded connection's does.
-	h.mu.Lock()
-	h.ended = true
-	h.mu.Unlock()
-	h.active.Wait()
 }
 
 func (h *handler) transport(local bool) *http.Transport {

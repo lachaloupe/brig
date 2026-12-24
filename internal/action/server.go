@@ -1,0 +1,195 @@
+package action
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/lachaloupe/brig/api/decide"
+	"github.com/lachaloupe/brig/internal/policy"
+)
+
+// Server serves the actions to the sandbox.
+type Server struct {
+	Actions Set
+	Runner  *Runner
+	Decider *policy.Session
+	Log     *slog.Logger
+
+	once    sync.Once
+	serving chan struct{}
+}
+
+const (
+	// maxRequest is the most of a request's body.
+	maxRequest = 1 << 20
+	// requestTimeout is how long the sandbox may take to send it.
+	requestTimeout = time.Minute
+)
+
+// places are those of the calls that brig may serve at once for a sandbox, each with its request and its result: others wait.
+func (s *Server) places() chan struct{} {
+	s.once.Do(func() { s.serving = make(chan struct{}, 16) })
+	return s.serving
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.help)
+	mux.HandleFunc("GET /actions", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.list("input_schema"))
+	})
+	mux.HandleFunc("POST /actions/{name}", s.post)
+	mux.HandleFunc("POST /mcp", s.mcp)
+	mux.ServeHTTP(w, r)
+}
+
+func (s *Server) help(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprint(w, `brig does these actions for this sandbox, with credentials of its own, if it allows them.
+
+  GET  http://brig.internal/actions          the actions, with the JSON Schemas of their arguments
+  POST http://brig.internal/actions/NAME     call one: the body is its arguments, as a JSON object
+  POST http://brig.internal/mcp              the actions as MCP tools (streamable HTTP)
+
+For example: curl -sS http://brig.internal/actions/NAME -d '{"param": "value"}'
+
+`)
+	for _, name := range s.Actions.Names() {
+		fmt.Fprintf(w, "%s: %s\n", name, s.Actions[name].Description)
+	}
+}
+
+// list is the actions, with their schemas as the field schema.
+func (s *Server) list(schema string) []map[string]any {
+	list := []map[string]any{}
+	for _, name := range s.Actions.Names() {
+		a := s.Actions[name]
+		list = append(list, map[string]any{"name": name, "description": a.Description, schema: a.Schema()})
+	}
+	return list
+}
+
+func (s *Server) post(w http.ResponseWriter, r *http.Request) {
+	var args map[string]any
+	done, err := s.receive(w, r, &args)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "arguments: " + err.Error()})
+		return
+	}
+	defer done()
+	res, err := s.call(r.Context(), r.PathValue("name"), args)
+	if err != nil {
+		status := http.StatusBadGateway
+		if e, ok := errors.AsType[*refusal](err); ok {
+			status = e.status
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// refusal is why brig didn't do an action, with the HTTP status that says it.
+type refusal struct {
+	status int
+	msg    string
+}
+
+func (e *refusal) Error() string { return e.msg }
+
+// call calls the action name with args, if the decider allows it.
+func (s *Server) call(ctx context.Context, name string, args map[string]any) (*Result, error) {
+	a, ok := s.Actions[name]
+	if !ok {
+		s.Log.Info("action", "action", fmt.Sprintf("%.100s", name), "decision", "deny", "reason", "no such action")
+		return nil, &refusal{http.StatusNotFound, "no such action"}
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	log := s.Log.With("action", name)
+	c, err := a.call(args)
+	if err != nil {
+		log.Info("action", "decision", "deny", "reason", err)
+		return nil, &refusal{http.StatusBadRequest, fmt.Sprintf("%s: %v", name, err)}
+	}
+	op, d := s.Decider.Decide(ctx, decide.Op{Kind: decide.KindAction, Host: c.host, Action: &decide.ActionOp{Name: name, Args: args}})
+	log = log.With("op", op.ID, "args", toJSON(args), "does", c.does, "reason", d.Reason)
+	if !d.Allow {
+		log.Info("action", "decision", "deny")
+		return nil, &refusal{http.StatusForbidden, fmt.Sprintf("%s is not allowed: %s", name, d.Reason)}
+	}
+	log = log.With("decision", "allow")
+	log.Info("action")
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
+	defer cancel()
+	res, err := s.Runner.run(ctx, c)
+	result := decide.Result{Duration: decide.Since(start)}
+	if err != nil {
+		result.Error = err.Error()
+		log.Info("action end", "error", err, "duration", time.Since(start).Round(time.Millisecond))
+		s.Decider.Done(op, result)
+		// Not the error, which may have the server's address, or what a plugin says.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s: it took longer than %v", name, a.Timeout)
+		}
+		return nil, fmt.Errorf("%s: it failed: brig's log says why", name)
+	}
+	result.Status, result.Sent, result.Received = res.Status, res.sent, res.received
+	if res.ExitStatus != nil {
+		result.Status = *res.ExitStatus
+	}
+	log.Info("action end", "status", result.Status, "sent", result.Sent, "received", result.Received, "duration", time.Since(start).Round(time.Millisecond))
+	s.Decider.Done(op, result)
+	return res, nil
+}
+
+// receive waits for a place among those served, and reads r's body, JSON, into v.
+// done gives the place back.
+func (s *Server) receive(w http.ResponseWriter, r *http.Request, v any) (done func(), err error) {
+	places := s.places()
+	select {
+	case places <- struct{}{}:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	done = func() { <-places }
+	control := http.NewResponseController(w)
+	control.SetReadDeadline(time.Now().Add(requestTimeout))
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	control.SetReadDeadline(time.Time{})
+	if err == nil && len(bytes.TrimSpace(b)) > 0 {
+		err = json.Unmarshal(b, v)
+	}
+	if err != nil {
+		done()
+		return nil, err
+	}
+	return done, nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	w.Write(indent(v))
+}
+
+// indent is v as JSON for an agent to read, not a browser: with <, > and & as they are.
+func indent(v any) []byte {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	enc.Encode(v)
+	return b.Bytes()
+}
