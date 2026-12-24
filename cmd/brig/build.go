@@ -158,7 +158,7 @@ type stepRunner struct {
 }
 
 func (r stepRunner) run(ctx context.Context, step image.Step) error {
-	env, err := setEnv(step.Env, trustEnv(image.BuildTrustPath))
+	env, err := sandbox.SetEnv(step.Env, trustEnv(image.BuildTrustPath))
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func (r stepRunner) run(ctx context.Context, step image.Step) error {
 	log.Info("build step", "step", step.Text, "uid", step.UID, "gid", step.GID)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
-	log.Info("build step end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
+	log.Info("build step end", "status", sandbox.Status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
 	return err
 }
 

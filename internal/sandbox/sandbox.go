@@ -16,7 +16,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -74,6 +77,32 @@ type ExitError struct {
 
 func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d", e.Code)
+}
+
+var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// SetEnv is env with vars, NAME=VALUE, set: each replaces the variable of its name.
+func SetEnv(env, vars []string) ([]string, error) {
+	env = slices.Clone(env)
+	for _, v := range vars {
+		name := envRE.FindString(v)
+		if name == "" {
+			return nil, fmt.Errorf("env %q: want NAME=VALUE", v)
+		}
+		env = append(slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, name) }), v)
+	}
+	return env, nil
+}
+
+// Status is the exit status of a command whose Run returned err, or -1 if it didn't run, or was killed.
+func Status(err error) int {
+	if err == nil {
+		return 0
+	}
+	if exit, ok := errors.AsType[*ExitError](err); ok {
+		return exit.Code
+	}
+	return -1
 }
 
 // NewID is a new sandbox ID.

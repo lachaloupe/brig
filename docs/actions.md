@@ -72,6 +72,8 @@ claude mcp add --transport http brig http://brig.internal/mcp
 A call answers with what came of it: `ok`, and an SSH command's `exit_status`, `stdout` and `stderr`, or an HTTP response's `status`, `content_type` and `body`, up to 1 MiB of each.
 When brig can't do it, brig's log says why, not the answer.
 
+With `--children`, brig has actions of its own there, `sandbox-start`, `sandbox-status` and `sandbox-stop` (see [sandboxes](sandboxes.md#sandboxes-that-start-sandboxes)), which need no grant.
+
 The `--allow-*` rules and `--default` allow every action, as declared.
 Rules as expressions and [deciders](deciders.md) may decide otherwise, on `op.action.name` and `op.action.args`.
 

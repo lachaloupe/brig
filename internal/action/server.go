@@ -25,9 +25,20 @@ type Server struct {
 	Log     *slog.Logger
 	// Granted, if there is one, says whether the sandbox sees an action now.
 	Granted func(name string) bool
+	// Tools are brig's own actions.
+	Tools []Tool
 
 	once    sync.Once
 	serving chan struct{}
+}
+
+// Tool is an action of brig's own.
+type Tool struct {
+	Name, Description string
+	// Schema is the JSON Schema of its arguments.
+	Schema map[string]any
+	// Call does it, and returns its result, or a *Refusal, or an error that the sandbox isn't told.
+	Call func(ctx context.Context, args map[string]any) (any, error)
 }
 
 const (
@@ -65,8 +76,8 @@ func (s *Server) help(w http.ResponseWriter, _ *http.Request) {
 For example: curl -sS http://brig.internal/actions/NAME -d '{"param": "value"}'
 
 `)
-	for _, name := range s.names() {
-		fmt.Fprintf(w, "%s: %s\n", name, s.Actions[name].Description)
+	for _, a := range s.list("input_schema") {
+		fmt.Fprintf(w, "%s: %s\n", a["name"], a["description"])
 	}
 }
 
@@ -86,6 +97,9 @@ func (s *Server) list(schema string) []map[string]any {
 		a := s.Actions[name]
 		list = append(list, map[string]any{"name": name, "description": a.Description, schema: a.Schema()})
 	}
+	for _, t := range s.Tools {
+		list = append(list, map[string]any{"name": t.Name, "description": t.Description, schema: t.Schema})
+	}
 	return list
 }
 
@@ -97,11 +111,11 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	res, err := s.call(r.Context(), r.PathValue("name"), args)
+	res, _, err := s.do(r.Context(), done, r.PathValue("name"), args)
 	if err != nil {
 		status := http.StatusBadGateway
-		if e, ok := errors.AsType[*refusal](err); ok {
-			status = e.status
+		if e, ok := errors.AsType[*Refusal](err); ok {
+			status = e.Status
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
@@ -109,13 +123,32 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// refusal is why brig didn't do an action, with the HTTP status that says it.
-type refusal struct {
-	status int
-	msg    string
+// Refusal is why brig didn't do an action, with the HTTP status that says it.
+type Refusal struct {
+	Status int
+	Msg    string
 }
 
-func (e *refusal) Error() string { return e.msg }
+func (e *Refusal) Error() string { return e.Msg }
+
+// do does the action name, one of brig's own or not, and says whether it went well.
+// One of brig's own gives its place among those served back, with done: it may wait for a sandbox, whose own calls need one.
+func (s *Server) do(ctx context.Context, done func(), name string, args map[string]any) (res any, ok bool, err error) {
+	for _, t := range s.Tools {
+		if t.Name != name {
+			continue
+		}
+		done()
+		res, err := t.Call(ctx, args)
+		if _, refused := errors.AsType[*Refusal](err); err != nil && !refused {
+			s.Log.Error("action", "action", name, "error", err)
+			err = fmt.Errorf("%s: it failed: brig's log says why", name)
+		}
+		return res, err == nil, err
+	}
+	r, err := s.call(ctx, name, args)
+	return r, err == nil && r.OK, err
+}
 
 // call calls the action name with args, if the decider allows it.
 func (s *Server) call(ctx context.Context, name string, args map[string]any) (*Result, error) {
@@ -123,7 +156,7 @@ func (s *Server) call(ctx context.Context, name string, args map[string]any) (*R
 	// One that the sandbox doesn't see says nothing of itself.
 	if !ok || !slices.Contains(s.names(), name) {
 		s.Log.Info("action", "action", fmt.Sprintf("%.100s", name), "decision", "deny", "reason", "no such action, or no grant")
-		return nil, &refusal{http.StatusNotFound, "no such action, or no grant for it now"}
+		return nil, &Refusal{http.StatusNotFound, "no such action, or no grant for it now"}
 	}
 	if args == nil {
 		args = map[string]any{}
@@ -132,13 +165,13 @@ func (s *Server) call(ctx context.Context, name string, args map[string]any) (*R
 	c, err := a.call(args)
 	if err != nil {
 		log.Info("action", "decision", "deny", "reason", err)
-		return nil, &refusal{http.StatusBadRequest, fmt.Sprintf("%s: %v", name, err)}
+		return nil, &Refusal{http.StatusBadRequest, fmt.Sprintf("%s: %v", name, err)}
 	}
 	op, d := s.Decider.Decide(ctx, decide.Op{Kind: decide.KindAction, Host: c.host, Action: &decide.ActionOp{Name: name, Args: args}})
 	log = log.With("op", op.ID, "args", toJSON(args), "does", c.does, "reason", d.Reason)
 	if !d.Allow {
 		log.Info("action", "decision", "deny")
-		return nil, &refusal{http.StatusForbidden, fmt.Sprintf("%s is not allowed: %s", name, d.Reason)}
+		return nil, &Refusal{http.StatusForbidden, fmt.Sprintf("%s is not allowed: %s", name, d.Reason)}
 	}
 	log = log.With("decision", "allow")
 	log.Info("action")
@@ -168,7 +201,7 @@ func (s *Server) call(ctx context.Context, name string, args map[string]any) (*R
 }
 
 // receive waits for a place among those served, and reads r's body, JSON, into v.
-// done gives the place back.
+// done gives the place back, once.
 func (s *Server) receive(w http.ResponseWriter, r *http.Request, v any) (done func(), err error) {
 	places := s.places()
 	select {
@@ -176,7 +209,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request, v any) (done fu
 	case <-r.Context().Done():
 		return nil, r.Context().Err()
 	}
-	done = func() { <-places }
+	done = sync.OnceFunc(func() { <-places })
 	control := http.NewResponseController(w)
 	control.SetReadDeadline(time.Now().Add(requestTimeout))
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))

@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/action"
+	"github.com/lachaloupe/brig/internal/child"
 	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/image"
 	"github.com/lachaloupe/brig/internal/mount"
@@ -108,6 +106,10 @@ type RunArgs struct {
 	//cli:path=file
 	Grants string
 
+	// Sandboxes that the sandbox may run beside it at once, and they beside them, 3 levels deep at most, each with no more than its rights: it starts them as actions, sandbox-start, sandbox-status and sandbox-stop, at http://brig.internal/.
+	//cli:default=0
+	Children int
+
 	// Plugins, that say what the requests are, for the decider, and sign the allowed ones with credentials of their own: PATH, or PATH@sha256:HEX for an executable of that digest only.
 	Plugin []string
 
@@ -199,6 +201,12 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if len(n.Actions) > 0 && args.Net != NetTAP {
 		return errors.New("--actions wants --net tap")
 	}
+	if args.Children < 0 {
+		return errors.New("--children can't be negative")
+	}
+	if args.Children > 0 && args.Net != NetTAP {
+		return errors.New("--children wants --net tap")
+	}
 	if args.Grants != "" {
 		if len(n.Actions) == 0 {
 			return errors.New("--grants is for --actions")
@@ -252,7 +260,6 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		return err
 	}
 	defer closeLog()
-	log = log.With("sandbox", id)
 	if noSSH != nil {
 		log.Warn("no SSH credentials", "error", noSSH)
 	}
@@ -301,13 +308,15 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		if rootfs, err = images.Mount(filepath.Join(work.Path, "image"), img); err != nil {
 			return err
 		}
-		if env, err = setEnv(env, img.Env); err != nil {
+		if env, err = sandbox.SetEnv(env, img.Env); err != nil {
 			return fmt.Errorf("image %s: %w", args.Image, err)
 		}
 		log = log.With("image", img.Name, "digest", img.Digest)
 	}
 	if args.Net == NetTAP {
-		env = append(env, trustEnv(trustPath)...)
+		if env, err = sandbox.SetEnv(env, trustEnv(trustPath)); err != nil {
+			return err
+		}
 	}
 	for _, spec := range args.Plugin {
 		p, err := plugins.Start(ctx, spec, log)
@@ -316,43 +325,97 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		}
 		defer p.Close()
 		n.Plugins = append(n.Plugins, p)
-		if env, err = setEnv(env, p.Env()); err != nil {
+		if env, err = sandbox.SetEnv(env, p.Env()); err != nil {
 			return fmt.Errorf("plugin %s: %w", p.Name(), err)
 		}
 	}
-	if env, err = setEnv(env, args.Env); err != nil {
+	if env, err = sandbox.SetEnv(env, args.Env); err != nil {
 		return err
 	}
-	c := sandbox.Config{
-		Runsc:    args.Runsc,
-		Work:     work.Path,
-		Rootfs:   rootfs,
-		Args:     args.Command,
-		Env:      env,
-		Dir:      args.Dir,
-		Hostname: "brig",
-		ID:       id,
-		TTY:      tty,
-		Mounts:   mounts,
-		Debug:    args.Debug,
-		Stdin:    cli.Stdin(ctx),
-		Stdout:   cli.Stdout(ctx),
-		Stderr:   cli.Stderr(ctx),
+	h := &host{net: n, tap: args.Net == NetTAP, work: work.Path}
+	if args.Children > 0 {
+		h.children = &child.Group{Max: args.Children, Run: h.run, Rules: childRules, Log: log}
 	}
-	if args.Net == NetTAP {
-		n.Decider, n.Log = policy.NewSession(decider, id), log
-		closeNetwork, err := network(&c, n)
+	s := child.Sandbox{
+		Config: sandbox.Config{
+			Runsc:    args.Runsc,
+			Rootfs:   rootfs,
+			Args:     args.Command,
+			Env:      env,
+			Dir:      args.Dir,
+			Hostname: "brig",
+			ID:       id,
+			TTY:      tty,
+			Mounts:   mounts,
+			Debug:    args.Debug,
+			Stdin:    cli.Stdin(ctx),
+			Stdout:   cli.Stdout(ctx),
+			Stderr:   cli.Stderr(ctx),
+		},
+		Session: policy.NewSession(decider, id),
+		Log:     log.With("sandbox", id),
+	}
+	s.Log.Info("sandbox start", "profile", profileName(ctx), "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "grants", args.Grants, "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount, "children", args.Children)
+	start := time.Now()
+	err = h.run(ctx, s)
+	s.Log.Info("sandbox end", "status", sandbox.Status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
+	return err
+}
+
+// host is what the sandboxes of a brig run share.
+type host struct {
+	// net is their network's, but for its decider and its log.
+	net  netConfig
+	tap  bool
+	work string
+	// children are those that sandboxes may start, if they may.
+	children *child.Group
+}
+
+// run runs s, with a network of its own, until it ends, and those it started, which end with it.
+func (h *host) run(ctx context.Context, s child.Sandbox) (err error) {
+	s.Work = filepath.Join(h.work, s.ID)
+	if err := os.Mkdir(s.Work, 0o700); err != nil {
+		return err
+	}
+	defer func() {
+		// Not over the command's own status.
+		if rerr := workdir.Remove(s.Work); err == nil && rerr != nil {
+			err = rerr
+		}
+	}()
+	if h.tap {
+		n := h.net
+		n.Decider, n.Log = s.Session, s.Log
+		closeChildren := func() {}
+		if h.children != nil {
+			children := h.children.Serve(ctx, s)
+			n.Tools, closeChildren = children.Tools(), children.Close
+		}
+		closeNetwork, err := network(&s.Config, n)
 		if err != nil {
+			closeChildren()
 			return err
 		}
 		defer closeNetwork()
+		defer closeChildren()
 	}
+	return sandbox.Run(ctx, s.Config)
+}
 
-	log.Info("sandbox start", "profile", profileName(ctx), "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "grants", args.Grants, "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
-	start := time.Now()
-	err = sandbox.Run(ctx, c)
-	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
-	return err
+// childRules are the rules of a child's own, or nil if it has none.
+func childRules(op *decide.ChildOp) (*policy.Policy, error) {
+	var d Default
+	if op.Default == "" {
+		op.Default = string(DefaultAllow)
+	}
+	if err := d.UnmarshalText([]byte(op.Default)); err != nil {
+		return nil, fmt.Errorf("default: %w", err)
+	}
+	if d == DefaultAllow && len(op.AllowTCP)+len(op.AllowHTTP)+len(op.AllowSSH) == 0 {
+		return nil, nil
+	}
+	return parseRules(d, op.AllowTCP, op.AllowHTTP, op.AllowSSH)
 }
 
 // defaultRootfs is the root filesystem of a sandbox without an image.
@@ -414,20 +477,6 @@ func environ(tty bool) []string {
 	return env
 }
 
-var envRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-
-// setEnv is env with vars, NAME=VALUE, set: each replaces the variable of its name.
-func setEnv(env, vars []string) ([]string, error) {
-	for _, v := range vars {
-		name := envRE.FindString(v)
-		if name == "" {
-			return nil, fmt.Errorf("env %q: want NAME=VALUE", v)
-		}
-		env = append(slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, name) }), v)
-	}
-	return env, nil
-}
-
 // protectedPaths are the host's files that brig reads, runs or writes, and the processes' own, with their environment: a mount must give the sandbox none.
 // Its credentials on SSH servers are among them if it uses any.
 func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]string, error) {
@@ -477,17 +526,6 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 		paths = append(paths, args.SSHKnownHosts...)
 	}
 	return paths, nil
-}
-
-// status is the exit status of a command that ended with err, or -1 if it didn't run, or was killed.
-func status(err error) int {
-	if err == nil {
-		return 0
-	}
-	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok {
-		return exit.Code
-	}
-	return -1
 }
 
 // Default is what becomes of what no rule names.

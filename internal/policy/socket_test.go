@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -94,7 +95,7 @@ func TestSocket(t *testing.T) {
 		t.Errorf("slow: %+v", got)
 	}
 	s.Done(op, decide.Result{Sent: 1, Received: 2})
-	if got := <-d.done; got.op != op || got.Received != 2 {
+	if got := <-d.done; !reflect.DeepEqual(got.op, op) || got.Received != 2 {
 		t.Errorf("done: %+v", got)
 	}
 }

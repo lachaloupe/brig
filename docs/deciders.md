@@ -3,7 +3,7 @@
 brig decodes the sandbox's traffic into operations, asks a decider about each, waits for its decision, carries it out, and logs it.
 The `--allow-*` rules are its built-in decider (see [network](network.md)).
 
-An operation is `dns` (a name), `tcp` (a connection), `http` (a request on a connection brig inspects), `ssh` (a command, shell, subsystem or forward) or `action` (a call of an [action](actions.md)).
+An operation is `dns` (a name), `tcp` (a connection), `http` (a request on a connection brig inspects), `ssh` (a command, shell, subsystem or forward), `action` (a call of an [action](actions.md)) or `sandbox` (a [sandbox](sandboxes.md#sandboxes-that-start-sandboxes) that the sandbox starts).
 [api/decide](../api/decide/decide.go) says what each has.
 
 ## A decider of your own
@@ -24,6 +24,7 @@ brig    → {"version":1,"type":"done","op":{…},"result":{"status":405,"sent":
 - If the connection breaks, brig connects again, but doesn't say what came of the operations before.
 - Refuse the operations of a `version` you don't know, and the kinds: later versions of brig may have more.
 - An SSH command of plain words comes with them (`argv`), and goes to the server as those words; any other comes with `argv_error`, and goes as it is if allowed.
+- A sandbox that another started has `parents`, that one's ID, then its parent's, up to the one that `brig run` started: count by the last, as `once` does, what a sandbox may do only so many times.
 - Requests' bodies come only if a rule in `--rules` looks at them.
 
 [examples/once](../examples/once/main.go) lets a sandbox read anything over HTTPS, but make each change only once:

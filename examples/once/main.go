@@ -23,9 +23,13 @@ type once struct {
 	made map[string]string
 }
 
-// change names the change op makes.
+// change names the change op makes: a sandbox's are those of the ones it started too.
 func change(op decide.Op) string {
-	return op.Sandbox + " " + op.HTTP.Method + " " + op.Host + op.HTTP.Path + "?" + op.HTTP.Query
+	sandbox := op.Sandbox
+	if n := len(op.Parents); n > 0 {
+		sandbox = op.Parents[n-1]
+	}
+	return sandbox + " " + op.HTTP.Method + " " + op.Host + op.HTTP.Path + "?" + op.HTTP.Query
 }
 
 func (o *once) Decide(_ context.Context, op decide.Op) (decide.Decision, error) {

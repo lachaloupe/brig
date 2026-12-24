@@ -303,3 +303,23 @@ func TestRunNoTerminal(t *testing.T) {
 		checkRemoved(t, c)
 	}
 }
+
+func TestSetEnv(t *testing.T) {
+	env, err := SetEnv([]string{"PATH=/bin", "HOME=/root", "HOMEDIR=x"}, []string{"HOME=/work", "KEY=a=b", "EMPTY="})
+	if want := []string{"PATH=/bin", "HOMEDIR=x", "HOME=/work", "KEY=a=b", "EMPTY="}; err != nil || !slices.Equal(env, want) {
+		t.Errorf("got %q, %v, want %q", env, err, want)
+	}
+	for _, bad := range []string{"KEY", "=x", "1A=x", "A-B=x"} {
+		if _, err := SetEnv(nil, []string{bad}); err == nil {
+			t.Errorf("%q: want an error", bad)
+		}
+	}
+}
+
+func TestStatus(t *testing.T) {
+	for want, err := range map[int]error{0: nil, 3: &ExitError{Code: 3}, -1: errors.New("killed")} {
+		if got := Status(err); got != want {
+			t.Errorf("Status(%v) = %d, want %d", err, got, want)
+		}
+	}
+}

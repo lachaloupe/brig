@@ -49,12 +49,12 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	default:
-		resp.Result, resp.Error = s.rpc(r.Context(), &req)
+		resp.Result, resp.Error = s.rpc(r.Context(), done, &req)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) rpc(ctx context.Context, req *rpcRequest) (any, *rpcError) {
+func (s *Server) rpc(ctx context.Context, done func(), req *rpcRequest) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		version := mcpVersions[0]
@@ -72,11 +72,11 @@ func (s *Server) rpc(ctx context.Context, req *rpcRequest) (any, *rpcError) {
 	case "tools/list":
 		return map[string]any{"tools": s.list("inputSchema")}, nil
 	case "tools/call":
-		res, err := s.call(ctx, req.Params.Name, req.Params.Arguments)
+		res, ok, err := s.do(ctx, done, req.Params.Name, req.Params.Arguments)
 		if err != nil {
 			return map[string]any{"content": text("brig: " + err.Error()), "isError": true}, nil
 		}
-		return map[string]any{"content": text(string(indent(res))), "structuredContent": res, "isError": !res.OK}, nil
+		return map[string]any{"content": text(string(indent(res))), "structuredContent": res, "isError": !ok}, nil
 	}
 	return nil, &rpcError{-32601, "no such method"}
 }

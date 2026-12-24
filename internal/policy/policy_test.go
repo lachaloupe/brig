@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/lachaloupe/brig/api/decide"
@@ -135,11 +136,11 @@ func TestSession(t *testing.T) {
 	f := &fakeDecider{}
 	s := NewSession(f, "box")
 	a, d := s.Decide(t.Context(), decide.Op{Kind: decide.KindTCP, ID: "x", Sandbox: "y"})
-	if !d.Allow || a.ID == "x" || a.Sandbox != "box" || f.ops[0] != a {
+	if !d.Allow || a.ID == "x" || a.Sandbox != "box" || !reflect.DeepEqual(f.ops[0], a) {
 		t.Errorf("got %+v, %+v, asked %+v", a, d, f.ops)
 	}
 	s.Done(a, decide.Result{})
-	if len(f.done) != 1 || f.done[0] != a {
+	if len(f.done) != 1 || !reflect.DeepEqual(f.done[0], a) {
 		t.Errorf("done: %+v", f.done)
 	}
 	f.err = errors.New("broken")

@@ -19,6 +19,31 @@ The flags after the command are its own: `brig run sh -c 'echo hi'`.
 brig runs as root, as `runsc` needs, and the sandboxes' network needs `ip` (iproute2).
 Its working files, such as the sandboxes' runsc bundles, are in `/run/brig`, which only root reaches; the next brig removes those of a brig that died.
 
+## Sandboxes that start sandboxes
+
+`--children N` lets the sandbox run up to N sandboxes at once beside it, its own and theirs, which may do no more than it.
+It starts them as [actions](actions.md#for-the-sandbox) of brig's own, over HTTP or as MCP tools:
+
+```sh
+curl -sS http://brig.internal/actions/sandbox-start -d '{"command": ["make", "test"], "mounts": ["/src:ro"], "default": "deny"}'
+curl -sS http://brig.internal/actions/sandbox-start -d '{"command": ["make", "watch"], "background": true}'
+curl -sS http://brig.internal/actions/sandbox-status -d '{"id": "brig-..."}'   # with its output so far; without an ID, all of them
+curl -sS http://brig.internal/actions/sandbox-stop -d '{"id": "brig-..."}'
+```
+
+- `sandbox-start` takes `command`, `dir`, `env`, `stdin`, `mounts`, `background`, and rules, and nothing else.
+  It answers when the command ends, with its status and its output, up to 1 MiB, or at once with `background`.
+- A child has its parent's image, environment and mounts, and a network of its own, where brig asks its parent's rules or decider about all it does, with its parent's credentials, sockets and actions.
+- `default`, `allow_tcp`, `allow_http` and `allow_ssh`, as `brig run`'s flags, are rules of its own, which must allow what it does too.
+  With them, it reaches a local address only if they name it, and `"default": "deny"` refuses it all actions and sandboxes.
+  Rules on requests to a host whose connections its parent lets through uninspected refuse them, as brig couldn't hold it to them.
+- `mounts` are some of its parent's, by their path in the sandbox, with `:ro` for a read-only one: by default, all of them, as they are.
+  What its parent has mounted in one comes with it, and what its parent has read-only stays so.
+  brig opens the mounts once, as it starts: a child gets what brig checked, whatever the sandbox did to its path since.
+- A child ends with its parent; a sandbox sees only those it started, and only the last 32 that ended.
+  Children start children, 3 levels deep at most.
+- The start of a child is an operation too, `sandbox` (see [deciders](deciders.md)), and the log has its own start and end, with its `parents`.
+
 ## Profiles
 
 A profile is a named set of `brig run`'s flags, with a command: `brig run NAME [ARGS...]` runs its command with `ARGS`, in a sandbox as its flags say.

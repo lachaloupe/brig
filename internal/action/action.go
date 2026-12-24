@@ -84,6 +84,9 @@ func Load(paths ...string) (Set, error) {
 	return all, nil
 }
 
+// Builtin is the prefix of the names of brig's own actions, on sandboxes.
+const Builtin = "sandbox-"
+
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 func parse(b []byte) (Set, error) {
@@ -101,6 +104,9 @@ func parse(b []byte) (Set, error) {
 	for name, a := range f.Actions {
 		if !nameRE.MatchString(name) {
 			return nil, fmt.Errorf("action %q: a name is a letter or a digit, then letters, digits, '_', '.' and '-'", name)
+		}
+		if strings.HasPrefix(name, Builtin) {
+			return nil, fmt.Errorf("action %s: names in %s are brig's own", name, Builtin)
 		}
 		if a == nil {
 			return nil, fmt.Errorf("action %s: empty", name)

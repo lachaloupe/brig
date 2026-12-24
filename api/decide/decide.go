@@ -22,18 +22,22 @@ const (
 	KindSSH = "ssh"
 	// KindAction is an action the sandbox calls: allowed, brig does it.
 	KindAction = "action"
+	// KindSandbox is a sandbox the sandbox starts, which may do no more than it.
+	KindSandbox = "sandbox"
 )
 
 // Op is an operation of the sandbox's.
 type Op struct {
-	// ID is the operation's ID, unique in its sandbox, which Done names.
+	// ID is the operation's ID, unique among those of the sandbox, the ones it started, and theirs, which Done names.
 	ID string `json:"id"`
 	// Sandbox is the sandbox's ID.
 	Sandbox string `json:"sandbox"`
-	Kind    string `json:"kind"`
+	// Parents are, for a sandbox that another started, that one's ID, then the ID of the one that started it, and so on: the last is brig run's own, which a Decider that counts should count by.
+	Parents []string `json:"parents,omitempty"`
+	Kind    string   `json:"kind"`
 	// Host is the name the sandbox resolved, in lower case and without a final dot, or the IP address it dialed; for DNS, the name it looks up.
 	Host string `json:"host"`
-	// Port is the port the sandbox connects to; 0 for DNS and actions.
+	// Port is the port the sandbox connects to; 0 for DNS, actions and sandboxes.
 	Port uint16  `json:"port"`
 	HTTP *HTTPOp `json:"http,omitempty"`
 	// API is what an HTTP or SSH request is, as brig's plugins tell, and who signs it: its fields are empty if none does.
@@ -41,6 +45,28 @@ type Op struct {
 	SSH *SSHOp `json:"ssh,omitempty"`
 	// Action is the action the sandbox calls: Host is then where brig does it.
 	Action *ActionOp `json:"action,omitempty"`
+	// Child is the sandbox the sandbox starts.
+	Child *ChildOp `json:"child,omitempty"`
+}
+
+// ChildOp is a sandbox that a sandbox starts.
+type ChildOp struct {
+	// Command is what it runs, and Dir where.
+	Command []string `json:"command"`
+	Dir     string   `json:"dir,omitempty"`
+	// Env are variables, as NAME=VALUE, besides those of the sandbox that starts it.
+	Env   []string `json:"env,omitempty"`
+	Stdin string   `json:"stdin,omitempty"`
+	// Mounts are its mounts, some of those of the sandbox that starts it: their paths there, with :ro for a read-only one.
+	Mounts []string `json:"mounts,omitempty"`
+	// Background says that the sandbox that starts it doesn't wait for it.
+	Background bool `json:"background,omitempty"`
+	// Default, AllowTCP, AllowHTTP and AllowSSH are rules of its own, as brig run's flags, that must allow what it does too.
+	// Default is allow or deny.
+	Default   string   `json:"default,omitempty"`
+	AllowTCP  []string `json:"allow_tcp,omitempty"`
+	AllowHTTP []string `json:"allow_http,omitempty"`
+	AllowSSH  []string `json:"allow_ssh,omitempty"`
 }
 
 // ActionOp is a call of an action.

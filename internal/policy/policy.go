@@ -42,6 +42,9 @@ func (p *Policy) Decide(_ context.Context, op decide.Op) (decide.Decision, error
 	case decide.KindAction:
 		// Whoever declared it allows it, with the arguments its parameters do.
 		return decide.Decision{Allow: true, Reason: "action"}, nil
+	case decide.KindSandbox:
+		// It may do no more than the sandbox that starts it.
+		return decide.Decision{Allow: true, Reason: "sandbox"}, nil
 	}
 	return decide.Decision{Reason: "unknown kind " + op.Kind}, nil
 }
