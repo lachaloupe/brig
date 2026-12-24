@@ -1,4 +1,4 @@
-// Package policy decides what a sandbox may do outside it, with rules.
+// Package policy decides what a sandbox may do outside it, with rules (Policy), or rules as expressions (Expr).
 //
 // A TCP rule lets connections to a host and port through as they are.
 // An HTTP rule has brig inspect the connections to its host and port, and allows requests on them by method and URL.
@@ -23,6 +23,9 @@ type Policy struct {
 	// brig inspects the connections it allows by default to ports 443 and 80, as HTTPS and HTTP.
 	AllowByDefault bool
 }
+
+// inspectByDefault is how brig inspects connections, by port, that nothing says how to take.
+var inspectByDefault = map[uint16]string{443: decide.InspectHTTPS, 80: decide.InspectHTTP}
 
 // Decide decides on op by the rules.
 func (p *Policy) Decide(_ context.Context, op decide.Op) (decide.Decision, error) {
@@ -90,7 +93,7 @@ func (p *Policy) connect(name string, port uint16) decide.Decision {
 		}
 	}
 	if d.Allow && !named {
-		d.Inspect = map[uint16]string{443: decide.InspectHTTPS, 80: decide.InspectHTTP}[port]
+		d.Inspect = inspectByDefault[port]
 	}
 	return d
 }

@@ -6,6 +6,7 @@ package decide
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -31,7 +32,7 @@ type Op struct {
 	// Host is the name the sandbox resolved, in lower case and without a final dot, or the IP address it dialed; for DNS, the name it looks up.
 	Host string `json:"host"`
 	// Port is the port the sandbox connects to; 0 for DNS.
-	Port uint16  `json:"port,omitempty"`
+	Port uint16  `json:"port"`
 	HTTP *HTTPOp `json:"http,omitempty"`
 	SSH  *SSHOp  `json:"ssh,omitempty"`
 }
@@ -44,6 +45,14 @@ type HTTPOp struct {
 	// Path is the path, escaped, as brig sends it to the server: as the sandbox sent it, but for the unreserved characters (RFC 3986), whose escapes brig takes off.
 	// brig refuses a path with a dot segment, even escaped.
 	Path string `json:"path"`
+	// Query is the query as the sandbox sent it, without "?".
+	Query string `json:"query"`
+	// Header is the header, by canonical names, as brig sends it to the server.
+	Header map[string][]string `json:"header"`
+	// JSON is the request's body, if brig reads bodies for the decider (HTTP rules that look at op.http.json have it do so).
+	// A body that brig can't give as JSON has JSONError say why instead: one over 1 MiB, that isn't JSON, or that servers may read in more than one way.
+	JSON      json.RawMessage `json:"json,omitempty"`
+	JSONError string          `json:"json_error,omitempty"`
 }
 
 // What an SSH client asks of a server.
@@ -65,18 +74,18 @@ type SSHOp struct {
 	// Request is exec, shell, subsystem or forward.
 	Request string `json:"request"`
 	// TTY says the sandbox asked for a terminal, on which a command may do more than its words say: a pager runs other commands.
-	TTY bool `json:"tty,omitempty"`
+	TTY bool `json:"tty"`
 	// Command is an exec's command, as brig sends it to the server.
-	Command string `json:"command,omitempty"`
+	Command string `json:"command"`
 	// Argv is the command's words, if it is plain words that a POSIX shell runs as they are: brig then quotes them again in Command.
 	// If it has anything a shell would expand or interpret, Argv is empty, and ArgvError says why: Command is then as the sandbox sent it.
-	Argv      []string `json:"argv,omitempty"`
-	ArgvError string   `json:"argv_error,omitempty"`
+	Argv      []string `json:"argv"`
+	ArgvError string   `json:"argv_error"`
 	// Name is a subsystem's name.
-	Name string `json:"name,omitempty"`
+	Name string `json:"name"`
 	// ToHost and ToPort are where a forward connects, from the server.
-	ToHost string `json:"to_host,omitempty"`
-	ToPort uint16 `json:"to_port,omitempty"`
+	ToHost string `json:"to_host"`
+	ToPort uint16 `json:"to_port"`
 }
 
 // How brig inspects a connection: it serves the connection itself, asks about each request on it, and makes the allowed ones.

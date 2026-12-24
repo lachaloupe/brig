@@ -121,7 +121,7 @@ func newSSHSandbox(t *testing.T, rules ...string) *sshSandbox {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &sshSandbox{decider: &decider{p, make(chan decide.Result, 1000)}, log: &buffer{}}
+	s := &sshSandbox{decider: &decider{Policy: p, done: make(chan decide.Result, 1000)}, log: &buffer{}}
 	s.SSH = &SSH{
 		CA:       ca,
 		Decider:  policy.NewSession(s.decider, "test"),

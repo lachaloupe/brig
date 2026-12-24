@@ -76,26 +76,30 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[11]; p.Value != nil {
-						s.SSHKey = p.Value.([]string)
+						s.Rules = p.Value.(string)
 					}
 
 					if p := cmd.Args[12]; p.Value != nil {
-						s.SSHAgent = p.Value.(string)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[13]; p.Value != nil {
-						s.SSHKnownHosts = p.Value.([]string)
+						s.SSHAgent = p.Value.(string)
 					}
 
 					if p := cmd.Args[14]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.SSHKnownHosts = p.Value.([]string)
 					}
 
 					if p := cmd.Args[15]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.Log = p.Value.(string)
 					}
 
 					if p := cmd.Args[16]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[17]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -215,6 +219,17 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Name: "allow-ssh",
 						Type: "[]string",
 						Help: "What the sandbox may do over SSH: 'USER@HOST[:PORT] REQUEST', where USER may be * for any, and REQUEST is 'exec WORDS' (a command: in a word, * matches any characters but /, and ** any; the word ** matches any number of words), shell, 'subsystem NAME' or 'forward HOST:PORT'.\nbrig then is the SSH server for that host and port, and does what is allowed on the real one as USER, with its own credentials.",
+					},
+					{
+						Name: "rules",
+						Type: "string",
+						Help: "File of rules as expressions, in CEL, on each operation: the first rule about it decides, before the --allow-* rules.",
+						Labels: map[string][]string{
+							"path": {
+								"file",
+							},
+						},
+						Validate: cli.PathValidate,
 					},
 					{
 						Name: "ssh-key",

@@ -59,9 +59,18 @@ func trust(ca *proxy.CA) []byte {
 // knownHostsPath is where the sandbox's SSH clients find the hosts they trust: any that its SSH CA has signed.
 const knownHostsPath = "/etc/ssh/ssh_known_hosts"
 
-// network gives c's sandbox a network, whose gateway lets through what d allows, with creds on SSH servers.
+// netConfig is what a sandbox's network needs.
+type netConfig struct {
+	Decider *policy.Session
+	Log     *slog.Logger
+	SSH     sshCredentials
+	// ReadJSON has brig read the HTTP requests' bodies for the decider.
+	ReadJSON bool
+}
+
+// network gives c's sandbox a network, whose gateway lets through what n's decider allows.
 // Close ends it, once the sandbox ended.
-func network(c *sandbox.Config, d *policy.Session, creds sshCredentials, log *slog.Logger) (close func(), err error) {
+func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	resolv := filepath.Join(c.Work, "resolv.conf")
 	if err := os.WriteFile(resolv, []byte("nameserver "+gateway.GatewayAddr.String()+"\n"), 0o644); err != nil {
 		return nil, err
@@ -74,7 +83,7 @@ func network(c *sandbox.Config, d *policy.Session, creds sshCredentials, log *sl
 	if err := os.WriteFile(certs, trust(ca), 0o644); err != nil {
 		return nil, err
 	}
-	http := &proxy.HTTP{CA: ca, Decider: d, Log: log, Dial: gateway.Dial}
+	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, ReadJSON: n.ReadJSON}
 
 	sshCA, err := proxy.NewSSHCA()
 	if err != nil {
@@ -84,7 +93,7 @@ func network(c *sandbox.Config, d *policy.Session, creds sshCredentials, log *sl
 	if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
 		return nil, err
 	}
-	ssh := &proxy.SSH{CA: sshCA, Decider: d, Log: log, Dial: gateway.Dial, Auth: creds.auth, HostKeys: creds.hostKeys}
+	ssh := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys}
 
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)
@@ -92,8 +101,8 @@ func network(c *sandbox.Config, d *policy.Session, creds sshCredentials, log *sl
 		return nil, err
 	}
 	g, err := gateway.New(link, gateway.Config{
-		Decider: d,
-		Log:     log,
+		Decider: n.Decider,
+		Log:     n.Log,
 		Dial:    gateway.Dial,
 		Resolve: gateway.Resolve,
 		Inspect: map[string]gateway.Inspector{

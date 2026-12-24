@@ -79,6 +79,10 @@ A refused command, shell or subsystem ends with brig's reason on stderr and the 
 The sandbox can't forward an agent, X11 or ports from the server (`ssh -R`), nor set environment variables.
 Through a forward to an SSH server, as `ssh -J` asks, brig sees nothing of what the sandbox does there.
 
+## Rules as expressions
+
+`--rules FILE` decides before these rules, with expressions on anything brig knows of an operation, such as a request's JSON body: see [deciders](deciders.md).
+
 ## Certificates
 
 Every sandbox has its own CAs, for HTTPS and for SSH, made when it starts, whose keys exist only in brig's memory.
@@ -115,7 +119,7 @@ brig logs the sandbox's activity, with its decisions, to stderr or `--log FILE`,
 Use `--log` for an audit: on stderr, the sandbox's own output may be mixed with the log, and look like it.
 The log has the command's arguments and the requests' URLs as they are, and only its owner reads the file brig makes.
 
-Every entry has the time, the sandbox's ID, and the operation's ID (`op`) and what decided (`reason`), such as `rule` or `default`; what brig refuses before it decides, such as a malformed path, has no `op`, and what isn't HTTP at all has no entry but its connection's.
+Every entry has the time, the sandbox's ID, and the operation's ID (`op`) and what decided (`reason`), such as `rule`, `default` or the name of a [rule as an expression](deciders.md); what brig refuses before it decides, such as a malformed path, has no `op`, and what isn't HTTP at all has no entry but its connection's.
 
 ```
 time=2026-12-23T18:18:23.055Z level=INFO msg=dns sandbox=brig-6932c4988ab39b4c op=1 name=example.com reason=default decision=allow addr=198.18.0.1

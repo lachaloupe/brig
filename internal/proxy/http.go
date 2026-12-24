@@ -25,6 +25,7 @@ import (
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/policy"
+	"golang.org/x/net/http/httpguts"
 )
 
 // maxRequests is how many requests a sandbox may have at once: brig answers more with 503.
@@ -39,8 +40,18 @@ type HTTP struct {
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Roots are the CAs brig trusts for the servers: the host's if nil.
 	Roots *x509.CertPool
+	// ReadJSON has brig read the requests' bodies, as JSON, for the decider.
+	ReadJSON bool
 
 	requests atomic.Int64
+	once     sync.Once
+	bodies   chan struct{}
+}
+
+// places are those of the requests whose bodies brig may keep in memory at once.
+func (p *HTTP) places() chan struct{} {
+	p.once.Do(func() { p.bodies = make(chan struct{}, 256) })
+	return p.bodies
 }
 
 // Serve serves conn, a connection from the sandbox to host on port, until it ends or ctx does.
@@ -207,12 +218,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// As the decider and the server see it.
 	log = h.Log.With("method", r.Method, "url", h.scheme+"://"+h.authority+r.URL.RequestURI())
 
-	op, d := h.Decider.Decide(r.Context(), decide.Op{
-		Kind: decide.KindHTTP,
-		Host: h.host,
-		Port: h.port,
-		HTTP: &decide.HTTPOp{Method: r.Method, Scheme: h.scheme, Path: r.URL.EscapedPath()},
-	})
+	q := &decide.HTTPOp{Method: r.Method, Scheme: h.scheme, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: r.Header}
+	if h.ReadJSON && r.Body != http.NoBody {
+		select {
+		case h.places() <- struct{}{}:
+			defer func() { <-h.places() }()
+		case <-r.Context().Done():
+			return
+		}
+		var err error
+		if q.JSON, err = readJSON(r); err != nil {
+			q.JSONError = err.Error()
+		}
+	}
+	op, d := h.Decider.Decide(r.Context(), decide.Op{Kind: decide.KindHTTP, Host: h.host, Port: h.port, HTTP: q})
 	log = log.With("op", op.ID)
 	if !d.Allow {
 		log.Info("http", "decision", "deny", "reason", d.Reason, "status", http.StatusForbidden)
@@ -290,6 +309,23 @@ func clean(r *http.Request) error {
 			r.Header.Del("Upgrade")
 			break
 		}
+	}
+	// ReverseProxy doesn't send these: the decider must not see them.
+	for _, v := range r.Header.Values("Connection") {
+		for name := range strings.SplitSeq(v, ",") {
+			if name = strings.TrimSpace(name); !strings.EqualFold(name, "Upgrade") {
+				r.Header.Del(name)
+			}
+		}
+	}
+	// gRPC wants this one of TE's.
+	if httpguts.HeaderValuesContainsToken(r.Header["Te"], "trailers") {
+		r.Header.Set("Te", "trailers")
+	} else {
+		r.Header.Del("Te")
+	}
+	for _, name := range []string{"Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		r.Header.Del(name)
 	}
 	return nil
 }

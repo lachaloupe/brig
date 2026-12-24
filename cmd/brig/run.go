@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/mount"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/sandbox"
@@ -70,6 +71,10 @@ type RunArgs struct {
 	// brig then is the SSH server for that host and port, and does what is allowed on the real one as USER, with its own credentials.
 	AllowSSH []string
 
+	// File of rules as expressions, in CEL, on each operation: the first rule about it decides, before the --allow-* rules.
+	//cli:path=file
+	Rules string
+
 	// Private keys brig logs in to SSH servers with.
 	//cli:path=file
 	SSHKey []string
@@ -128,13 +133,23 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		}
 		rules.SSH = append(rules.SSH, r)
 	}
-	var creds sshCredentials
-	if args.Net == NetTAP && len(rules.SSH) > 0 {
-		var err error
-		if creds, err = loadSSH(args); err != nil {
+	n := netConfig{}
+	var decider decide.Decider = rules
+	usesSSH := len(rules.SSH) > 0
+	if args.Rules != "" {
+		e, err := policy.LoadExpr(args.Rules, rules)
+		if err != nil {
 			return err
 		}
-		defer creds.close()
+		decider, n.ReadJSON = e, e.UsesJSON()
+		usesSSH = usesSSH || e.UsesSSH()
+	}
+	if args.Net == NetTAP && usesSSH {
+		var err error
+		if n.SSH, err = loadSSH(args); err != nil {
+			return err
+		}
+		defer n.SSH.close()
 	}
 	mounts, err := mount.ParseAll(args.Mount)
 	if err != nil {
@@ -152,7 +167,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if err != nil {
 		return err
 	}
-	protected, err := protectedPaths(args)
+	protected, err := protectedPaths(args, usesSSH)
 	if err != nil {
 		return err
 	}
@@ -200,14 +215,15 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		Stderr:   cli.Stderr(ctx),
 	}
 	if args.Net == NetTAP {
-		closeNetwork, err := network(&c, policy.NewSession(rules, id), creds, log)
+		n.Decider, n.Log = policy.NewSession(decider, id), log
+		closeNetwork, err := network(&c, n)
 		if err != nil {
 			return err
 		}
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -241,13 +257,14 @@ func setEnv(env, vars []string) ([]string, error) {
 }
 
 // protectedPaths are the host's files that brig reads, runs or writes, and the processes' own, with their environment: a mount must give the sandbox none.
-func protectedPaths(args RunArgs) ([]string, error) {
+// Its credentials on SSH servers are among them if it uses any.
+func protectedPaths(args RunArgs, usesSSH bool) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log}
-	if len(args.AllowSSH) > 0 {
+	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules}
+	if usesSSH {
 		paths = append(paths, args.SSHAgent)
 		paths = append(paths, args.SSHKey...)
 		paths = append(paths, args.SSHKnownHosts...)

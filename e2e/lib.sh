@@ -59,7 +59,11 @@ until_ok() {
 	done
 }
 
+# finish ends the checks: if some failed, it shows the end of brig's log, $log, if there is one.
 finish() {
-	[ "$fails" -eq 0 ] || echo "$fails failed"
+	if [ "$fails" -gt 0 ]; then
+		echo "$fails failed"
+		[ ! -e "${log-}" ] || tail -40 "$log"
+	fi
 	exit "$((fails > 0))"
 }

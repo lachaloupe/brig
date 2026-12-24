@@ -25,6 +25,15 @@ import (
 type decider struct {
 	*policy.Policy
 	done chan decide.Result
+	// ops, if set, gets the requests it is asked about.
+	ops chan decide.Op
+}
+
+func (d *decider) Decide(ctx context.Context, op decide.Op) (decide.Decision, error) {
+	if d.ops != nil {
+		d.ops <- op
+	}
+	return d.Policy.Decide(ctx, op)
 }
 
 func (d *decider) Done(_ decide.Op, r decide.Result) { d.done <- r }
@@ -81,7 +90,7 @@ func newSandbox(t *testing.T, server http.HandlerFunc, rules ...string) *sandbox
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &sandbox{decider: &decider{p, make(chan decide.Result, 100)}, log: &buffer{}, dialed: make(chan string, 100)}
+	s := &sandbox{decider: &decider{Policy: p, done: make(chan decide.Result, 100)}, log: &buffer{}, dialed: make(chan string, 100)}
 	s.proxy = &HTTP{
 		CA:      ca,
 		Decider: policy.NewSession(s.decider, "test"),
@@ -227,6 +236,47 @@ func TestLocal(t *testing.T) {
 	}
 	if log := s.log.String(); !strings.Contains(log, "is a local address") {
 		t.Errorf("log: %s", log)
+	}
+}
+
+// TestOp checks that the decider sees what the server gets.
+func TestOp(t *testing.T) {
+	var got http.Header
+	var body []byte
+	s := newSandbox(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header
+		body, _ = io.ReadAll(r.Body)
+	}, "POST http://example.com")
+	s.proxy.ReadJSON = true
+	s.ops = make(chan decide.Op, 10)
+	post := func(content string) *decide.HTTPOp {
+		t.Helper()
+		req, _ := http.NewRequest("POST", "http://example.com/a?q=1", strings.NewReader(content))
+		req.Header = http.Header{"X-Dry-Run": {"1"}, "X-Other": {"a", "b"}, "Te": {"trailers, gzip"}, "Keep-Alive": {"5"}, "Connection": {"X-Dry-Run"}, "X-Forwarded-For": {"1.2.3.4"}, "User-Agent": {"x"}}
+		resp, err := s.Do(req)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%+v, %v", resp, err)
+		}
+		resp.Body.Close()
+		if string(body) != content {
+			t.Errorf("the server got %q", body)
+		}
+		return (<-s.ops).HTTP
+	}
+	q := post(`{"a": 1}`)
+	if q.Query != "q=1" || len(q.Header["X-Other"]) != 2 || q.JSONError != "" || string(q.JSON) != `{"a": 1}` {
+		t.Errorf("op %+v", q)
+	}
+	for _, name := range []string{"X-Dry-Run", "Keep-Alive", "X-Forwarded-For"} {
+		if q.Header[name] != nil || got[name] != nil {
+			t.Errorf("%s: the decider saw %q, the server %q", name, q.Header[name], got[name])
+		}
+	}
+	if te := got["Te"]; len(te) != 1 || te[0] != "trailers" {
+		t.Errorf("TE: %q", te)
+	}
+	if q := post("a=b"); q.JSON != nil || !strings.Contains(q.JSONError, "isn't JSON") {
+		t.Errorf("op %+v", q)
 	}
 }
 
