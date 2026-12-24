@@ -4,7 +4,7 @@
 # The sandbox's root filesystem.
 FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS rootfs
 # Tools to try the network with.
-RUN apk add --no-cache bind-tools ca-certificates curl git netcat-openbsd openssh-client
+RUN apk add --no-cache bind-tools ca-certificates curl docker-cli git netcat-openbsd openssh-client
 
 FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # ip, for the sandboxes' network; script, git, and HTTP and SSH servers, for the checks.

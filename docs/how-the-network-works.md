@@ -34,6 +34,8 @@ brig decides on the connection, by its name and port, while the sandbox's SYN wa
 - **pass**: brig resolves the name with the host's DNS, dials it, and splices the two connections;
 - **http**, **https** or **ssh**: brig serves the connection itself.
 
+A name of `--socket`'s leads to its Unix socket instead of what the host's DNS finds: the sandbox itself has none of the host's, and gVisor lets it connect to none in a mount.
+
 ## HTTP and HTTPS
 
 For HTTPS, brig ends the TLS with a certificate for the name, from the sandbox's CA (package [internal/proxy](../internal/proxy)).

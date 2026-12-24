@@ -66,6 +66,7 @@ type netConfig struct {
 	Log     *slog.Logger
 	SSH     sshCredentials
 	Plugins plugins.Set
+	Sockets gateway.Sockets
 	// ReadJSON has brig read the HTTP requests' bodies for the decider.
 	ReadJSON bool
 }
@@ -85,7 +86,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(certs, trust(ca), 0o644); err != nil {
 		return nil, err
 	}
-	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, Plugins: n.Plugins, ReadJSON: n.ReadJSON}
+	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Sockets: n.Sockets, Plugins: n.Plugins, ReadJSON: n.ReadJSON}
 
 	sshCA, err := proxy.NewSSHCA()
 	if err != nil {
@@ -95,7 +96,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
 		return nil, err
 	}
-	ssh := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys, Plugins: n.Plugins}
+	ssh := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys, Plugins: n.Plugins}
 
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)
@@ -105,8 +106,8 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	g, err := gateway.New(link, gateway.Config{
 		Decider: n.Decider,
 		Log:     n.Log,
-		Dial:    gateway.Dial,
-		Resolve: gateway.Resolve,
+		Dial:    n.Sockets.Dial,
+		Resolve: n.Sockets.Resolve,
 		Inspect: map[string]gateway.Inspector{
 			decide.InspectHTTP: func(ctx context.Context, conn net.Conn, host string, port uint16) {
 				http.Serve(ctx, conn, host, port, false)

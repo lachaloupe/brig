@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lachaloupe/brig/api/decide"
+	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/mount"
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
@@ -78,6 +79,10 @@ type RunArgs struct {
 	// File of rules as expressions, in CEL, on each operation: the first rule about it decides, before --decider or the --allow-* rules.
 	//cli:path=file
 	Rules string
+
+	// Unix sockets of the host's, as hosts of the sandbox's network: NAME[:PORT]=PATH, with port 80 by default, such as docker.internal=/var/run/docker.sock.
+	// The sandbox reaches one only as rules that name it allow.
+	Socket []string
 
 	// Headers brig sets on the requests to a host, instead of the sandbox's, which never sees them: 'HOST NAME: VALUE', where HOST is a name or *.name, for HTTPS only, or http://HOST for plain HTTP too, and VALUE may have variables of brig's environment, such as 'api.github.com Authorization: Bearer $GITHUB_TOKEN'.
 	Header []string
@@ -162,6 +167,12 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		decider, n.ReadJSON = e, e.UsesJSON()
 		usesSSH = usesSSH || e.UsesSSH()
 	}
+	n.Sockets = gateway.Sockets{}
+	for _, a := range args.Socket {
+		if err := n.Sockets.Add(a); err != nil {
+			return err
+		}
+	}
 	if len(args.Header) > 0 {
 		var hs plugins.Headers
 		for _, a := range args.Header {
@@ -191,7 +202,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		tty = os.Stdin
 	}
-	protected, err := protectedPaths(args, usesSSH)
+	protected, err := protectedPaths(args, usesSSH, n.Sockets)
 	if err != nil {
 		return err
 	}
@@ -268,7 +279,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "sockets", args.Socket, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -306,7 +317,7 @@ func setEnv(env, vars []string) ([]string, error) {
 
 // protectedPaths are the host's files that brig reads, runs or writes, and the processes' own, with their environment: a mount must give the sandbox none.
 // Its credentials on SSH servers are among them if it uses any.
-func protectedPaths(args RunArgs, usesSSH bool) ([]string, error) {
+func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -314,6 +325,9 @@ func protectedPaths(args RunArgs, usesSSH bool) ([]string, error) {
 	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider}
 	for _, spec := range args.Plugin {
 		path, _, _ := plugins.SplitSpec(spec)
+		paths = append(paths, path)
+	}
+	for _, path := range sockets {
 		paths = append(paths, path)
 	}
 	if usesSSH {

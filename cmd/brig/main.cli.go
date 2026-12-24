@@ -84,34 +84,38 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[13]; p.Value != nil {
-						s.Header = p.Value.([]string)
+						s.Socket = p.Value.([]string)
 					}
 
 					if p := cmd.Args[14]; p.Value != nil {
-						s.Plugin = p.Value.([]string)
+						s.Header = p.Value.([]string)
 					}
 
 					if p := cmd.Args[15]; p.Value != nil {
-						s.SSHKey = p.Value.([]string)
+						s.Plugin = p.Value.([]string)
 					}
 
 					if p := cmd.Args[16]; p.Value != nil {
-						s.SSHAgent = p.Value.(string)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[17]; p.Value != nil {
-						s.SSHKnownHosts = p.Value.([]string)
+						s.SSHAgent = p.Value.(string)
 					}
 
 					if p := cmd.Args[18]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.SSHKnownHosts = p.Value.([]string)
 					}
 
 					if p := cmd.Args[19]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.Log = p.Value.(string)
 					}
 
 					if p := cmd.Args[20]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[21]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -247,6 +251,11 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 							},
 						},
 						Validate: cli.PathValidate,
+					},
+					{
+						Name: "socket",
+						Type: "[]string",
+						Help: "Unix sockets of the host's, as hosts of the sandbox's network: NAME[:PORT]=PATH, with port 80 by default, such as docker.internal=/var/run/docker.sock.\nThe sandbox reaches one only as rules that name it allow.",
 					},
 					{
 						Name: "header",

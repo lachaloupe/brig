@@ -36,7 +36,7 @@ brig, the rules and the server see the same request:
 - its path has no dot segment, even escaped (status 400), and brig takes off the escapes it doesn't need;
 - `*` doesn't match an escaped `/`, a `;`, nor, as a whole segment, an empty one;
 - it has none of the headers known to have servers take another method or path, such as `X-HTTP-Method-Override` (status 400);
-- brig drops its offers to switch to another protocol than WebSocket.
+- brig drops its offers to switch to another protocol than WebSocket, but for TCP on a [Unix socket](#unix-sockets).
 
 A server may still take the method or the path from elsewhere, such as a `_method` in the query or the body: allow a `POST` only where any would do.
 
@@ -82,6 +82,23 @@ Through a forward to an SSH server, as `ssh -J` asks, brig sees nothing of what 
 ## Rules as expressions
 
 `--rules FILE` decides before these rules, with expressions on anything brig knows of an operation, such as a request's JSON body: see [deciders](deciders.md).
+
+## Unix sockets
+
+`--socket NAME[:PORT]=PATH`, once or more, makes a Unix socket of the host's a host of the sandbox's network, on port 80 if it names none.
+The rules decide on it as on any other host, and must name it, as for a local address: without one, the sandbox can't connect.
+HTTP requests to it may switch to a TCP stream, as Docker's `attach` and `exec` do; brig sees nothing of what follows.
+
+Docker's socket gives the host away to whoever may create the containers they like.
+The rules in [examples/docker.yaml](../examples/docker.yaml) let the sandbox run `alpine`, without any mount, privilege or network, and nothing else of Docker's, not even pull it, so the host must have it:
+
+```sh
+brig run --default deny --socket docker.internal=/var/run/docker.sock --rules examples/docker.yaml --env DOCKER_HOST=tcp://docker.internal:80 \
+	docker run --rm --network none alpine:3 echo hello
+```
+
+A container with a network has all of the host's, which brig sees nothing of, and any container runs on the host's kernel rather than in gVisor.
+The sandbox may also start or attach to any other container of the host's whose ID it knows, which is why these rules don't let it list them.
 
 ## Credentials
 

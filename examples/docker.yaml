@@ -1,0 +1,28 @@
+# Rules (brig run --rules) for Docker's socket, as docker.internal: the sandbox may run alpine, without any mount, privilege or network, and nothing else.
+# They list the keys they allow, as they are, rather than those they refuse: Docker takes privileged for Privileged.
+rules:
+  - name: Docker's socket
+    when: op.kind in ["dns", "tcp"] && op.host == "docker.internal" && op.port in [0, 80]
+  - name: Docker's version
+    when: op.kind == "http" && op.host == "docker.internal" && op.http.path.matches("^/_ping$|^(/v[0-9.]+)?/version$")
+    local: true
+  - name: containers of alpine only, with nothing of the host's
+    when: op.kind == "http" && op.host == "docker.internal" && op.http.method == "POST" && op.http.path.matches("^(/v[0-9.]+)?/containers/create$")
+    allow: >
+      op.http.json.Image == "alpine:3" &&
+      op.http.json.all(k, k in ["Hostname", "Domainname", "User", "AttachStdin", "AttachStdout", "AttachStderr", "Tty", "OpenStdin", "StdinOnce",
+        "Env", "Cmd", "Image", "WorkingDir", "Entrypoint", "HostConfig", "NetworkingConfig"] || op.http.json[k] in [null, false, 0, "", [], {}]) &&
+      op.http.json.HostConfig.NetworkMode == "none" &&
+      op.http.json.HostConfig.all(k, op.http.json.HostConfig[k] in [null, false, 0, "", [], {}] ||
+        k in ["AutoRemove", "ConsoleSize", "MemorySwappiness", "NetworkMode"] ||
+        k == "RestartPolicy" && op.http.json.HostConfig[k].Name == "no" ||
+        k == "LogConfig" && op.http.json.HostConfig[k].all(c, op.http.json.HostConfig[k][c] in [null, "", {}])) &&
+      op.http.json.?NetworkingConfig.orValue({}).all(k, k == "EndpointsConfig" && op.http.json.NetworkingConfig[k].all(n, n == "none"))
+    local: true
+  - name: what follows a container's creation
+    when: >
+      op.kind == "http" && op.host == "docker.internal" && op.http.method in ["POST", "DELETE"] &&
+      op.http.path.matches("^(/v[0-9.]+)?/containers/[0-9a-f]{64}(/(start|attach|wait|resize|kill))?$")
+    # Older Dockers take a new HostConfig here.
+    allow: '!has(op.http.json)'
+    local: true

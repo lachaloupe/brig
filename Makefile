@@ -77,7 +77,7 @@ run: build
 # Each check runs in a container of its own, several at once with make -j.
 E2E ?= $(filter-out e2e/lib.sh,$(wildcard e2e/*.sh))
 RUNS := $(E2E:%=run/%)
-.PHONY: e2e-build $(RUNS)
+.PHONY: e2e-build e2e-alpine $(RUNS)
 
 e2e: $(RUNS)
 
@@ -85,9 +85,15 @@ e2e-build:
 	rm -rf cov/e2e && mkdir -p cov/e2e
 	$(GO) go build $(COVER) -o bin/cover/ ./cmd/... ./examples/...
 
+run/e2e/docker.sh: e2e-alpine
+
+e2e-alpine:
+	docker pull -q alpine:3
+
 $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
-		$(foreach b,brig brig-aws brig-git once,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro \
+		$(foreach b,brig brig-aws brig-git once,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
+		$(if $(filter e2e/docker.sh,$*),-v /var/run/docker.sock:/var/run/docker.sock) \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
 		$(IMAGE) timeout -s KILL 300 /$*
 

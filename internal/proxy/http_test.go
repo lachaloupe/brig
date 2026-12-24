@@ -344,9 +344,11 @@ func TestPlain(t *testing.T) {
 	if status, got := s.get(t, "GET", "http://example.com/a"); status != 200 || got != "HTTP/1.1 GET /a host=example.com" {
 		t.Errorf("%d %q", status, got)
 	}
-	// A client that offers HTTP/2 gets HTTP/1.1.
-	if status, got := s.get(t, "GET", "http://example.com/a", "Connection", "Upgrade", "Upgrade", "h2c"); status != 200 {
-		t.Errorf("h2c: %d %q", status, got)
+	// A client that offers HTTP/2 gets HTTP/1.1, and only a socket switches to TCP.
+	for _, up := range []string{"h2c", "tcp"} {
+		if status, got := s.get(t, "GET", "http://example.com/a", "Connection", "Upgrade", "Upgrade", up); status != 200 {
+			t.Errorf("%s: %d %q", up, status, got)
+		}
 	}
 }
 
@@ -457,7 +459,12 @@ func TestStream(t *testing.T) {
 	}
 }
 
-func TestWebSocket(t *testing.T) {
+func TestUpgrade(t *testing.T) {
+	t.Run("websocket", func(t *testing.T) { testUpgrade(t, "websocket", nil) })
+	t.Run("tcp", func(t *testing.T) { testUpgrade(t, "tcp", gateway.Sockets{"example.com:80": "/sock"}) })
+}
+
+func testUpgrade(t *testing.T, protocol string, sockets gateway.Sockets) {
 	s := newSandbox(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, rw, err := http.NewResponseController(w).Hijack()
 		if err != nil {
@@ -469,18 +476,19 @@ func TestWebSocket(t *testing.T) {
 		rw.Flush()
 		io.Copy(conn, rw)
 	}, "GET http://example.com")
+	s.proxy.Sockets = sockets
 	req, _ := http.NewRequest("GET", "http://example.com/", nil)
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Upgrade", protocol)
 	resp, err := s.Do(req)
 	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("%+v, %v", resp, err)
 	}
-	ws := resp.Body.(io.ReadWriteCloser)
-	defer ws.Close()
-	io.WriteString(ws, "hello")
+	up := resp.Body.(io.ReadWriteCloser)
+	defer up.Close()
+	io.WriteString(up, "hello")
 	got := make([]byte, 5)
-	if _, err := io.ReadFull(ws, got); err != nil || string(got) != "hello" {
+	if _, err := io.ReadFull(up, got); err != nil || string(got) != "hello" {
 		t.Errorf("%q, %v", got, err)
 	}
 

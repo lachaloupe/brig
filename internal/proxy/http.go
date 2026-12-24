@@ -41,6 +41,8 @@ type HTTP struct {
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Roots are the CAs brig trusts for the servers: the host's if nil.
 	Roots *x509.CertPool
+	// Sockets are the hosts that are Unix sockets, whose requests may switch to TCP too, as Docker's do.
+	Sockets gateway.Sockets
 	// Plugins tell the decider what the requests are, and sign the allowed ones.
 	Plugins plugins.Set
 	// ReadJSON has brig read the requests' bodies, as JSON, for the decider.
@@ -253,7 +255,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusMisdirectedRequest, fmt.Sprintf("this connection is to %s, not %s", h.authority, r.Host))
 		return
 	}
-	if err := clean(r); err != nil {
+	if err := clean(r, h.Sockets.Has(h.host, h.port)); err != nil {
 		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
@@ -336,7 +338,7 @@ func (h *handler) isFor(hostport string) bool {
 var overrideRE = regexp.MustCompile(`(?i)^X[-_](HTTP[-_]Method([-_]Override)?|Method[-_]Override|(Envoy[-_])?Original[-_](URL|URI|Path)|Rewrite[-_]UR[LI]|Forwarded[-_](URI|Prefix|Path))$`)
 
 // clean has the decider and the server see the same request, or returns why they may not.
-func clean(r *http.Request) error {
+func clean(r *http.Request, socket bool) error {
 	// CONNECT asks for another server, and TRACE for the request back, with brig's credentials.
 	if r.Method == http.MethodConnect || r.Method == http.MethodTrace {
 		return errors.New(r.Method + " is not allowed")
@@ -362,7 +364,7 @@ func clean(r *http.Request) error {
 	// After a protocol switch brig sees no request: only WebSocket's, whose messages are no requests, goes through.
 	// A server may always ignore an upgrade, as brig does the others.
 	for _, up := range r.Header.Values("Upgrade") {
-		if !strings.EqualFold(up, "websocket") {
+		if !strings.EqualFold(up, "websocket") && !(socket && up == "tcp") {
 			r.Header.Del("Upgrade")
 			break
 		}
