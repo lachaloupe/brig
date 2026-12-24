@@ -23,6 +23,7 @@ refused 'must not reach' "refused: a mount of Docker's credentials" brig run --m
 mkdir -p /root/.config/containers
 refused 'must not reach' "refused: a mount of Podman's credentials" brig run --mount /root/.config/containers true
 refused 'both' 'refused: two root filesystems' brig run --image $A --rootfs /var/lib/brig/rootfs true
+refused 'give --image' 'refused: no root filesystem' unshare -m sh -c 'mount -t tmpfs none /var/lib/brig && brig run true'
 refused 'plain HTTP' 'refused: plain HTTP' brig run --image 10.0.0.1/x true
 
 brig run --net none --image $A sleep 60 &

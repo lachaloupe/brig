@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -270,7 +271,12 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	}
 	rootfs := args.Rootfs
 	if args.Image == "" {
-		rootfs = cmp.Or(rootfs, defaultRootfs)
+		if rootfs == "" {
+			rootfs = defaultRootfs
+			if _, err := os.Stat(rootfs); errors.Is(err, fs.ErrNotExist) {
+				return errors.New("no root filesystem for the sandbox: give --image, --rootfs or a profile, such as claude")
+			}
+		}
 		if err := mount.Check(rootfs, protected); err != nil {
 			return fmt.Errorf("root filesystem: %w", err)
 		}
