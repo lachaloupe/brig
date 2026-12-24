@@ -56,9 +56,12 @@ func trust(ca *proxy.CA) []byte {
 	return ca.PEM()
 }
 
-// network gives c's sandbox a network, whose gateway lets through what d allows.
+// knownHostsPath is where the sandbox's SSH clients find the hosts they trust: any that its SSH CA has signed.
+const knownHostsPath = "/etc/ssh/ssh_known_hosts"
+
+// network gives c's sandbox a network, whose gateway lets through what d allows, with creds on SSH servers.
 // Close ends it, once the sandbox ended.
-func network(c *sandbox.Config, d *policy.Session, log *slog.Logger) (close func(), err error) {
+func network(c *sandbox.Config, d *policy.Session, creds sshCredentials, log *slog.Logger) (close func(), err error) {
 	resolv := filepath.Join(c.Work, "resolv.conf")
 	if err := os.WriteFile(resolv, []byte("nameserver "+gateway.GatewayAddr.String()+"\n"), 0o644); err != nil {
 		return nil, err
@@ -72,6 +75,16 @@ func network(c *sandbox.Config, d *policy.Session, log *slog.Logger) (close func
 		return nil, err
 	}
 	http := &proxy.HTTP{CA: ca, Decider: d, Log: log, Dial: gateway.Dial}
+
+	sshCA, err := proxy.NewSSHCA()
+	if err != nil {
+		return nil, err
+	}
+	knownHosts := filepath.Join(c.Work, "ssh_known_hosts")
+	if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
+		return nil, err
+	}
+	ssh := &proxy.SSH{CA: sshCA, Decider: d, Log: log, Dial: gateway.Dial, Auth: creds.auth, HostKeys: creds.hostKeys}
 
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)
@@ -90,6 +103,7 @@ func network(c *sandbox.Config, d *policy.Session, log *slog.Logger) (close func
 			decide.InspectHTTPS: func(ctx context.Context, conn net.Conn, host string, port uint16) {
 				http.Serve(ctx, conn, host, port, true)
 			},
+			decide.InspectSSH: ssh.Serve,
 		},
 	})
 	if err != nil {
@@ -100,6 +114,7 @@ func network(c *sandbox.Config, d *policy.Session, log *slog.Logger) (close func
 	c.Mounts = append(c.Mounts,
 		sandbox.Mount{Source: resolv, Target: "/etc/resolv.conf", ReadOnly: true},
 		sandbox.Mount{Source: certs, Target: trustPath, ReadOnly: true},
+		sandbox.Mount{Source: knownHosts, Target: knownHostsPath, ReadOnly: true},
 	)
 	return func() { g.Close(); closeTAP() }, nil
 }

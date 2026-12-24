@@ -72,14 +72,30 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[10]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.AllowSSH = p.Value.([]string)
 					}
 
 					if p := cmd.Args[11]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[12]; p.Value != nil {
+						s.SSHAgent = p.Value.(string)
+					}
+
+					if p := cmd.Args[13]; p.Value != nil {
+						s.SSHKnownHosts = p.Value.([]string)
+					}
+
+					if p := cmd.Args[14]; p.Value != nil {
+						s.Log = p.Value.(string)
+					}
+
+					if p := cmd.Args[15]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[16]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -196,9 +212,42 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Help: "HTTP requests the sandbox may make: 'METHODS URL', where METHODS is a method, several separated by commas, or *, and URL scheme://host[:port][/path], with host as in --allow-tcp.\nIn the path, * matches within a segment and ** across them; without one, any path matches.\nbrig then checks each request to that host and port, and refuses the others.",
 					},
 					{
+						Name: "allow-ssh",
+						Type: "[]string",
+						Help: "What the sandbox may do over SSH: 'USER@HOST[:PORT] REQUEST', where USER may be * for any, and REQUEST is 'exec WORDS' (a command: in a word, * matches any characters but /, and ** any; the word ** matches any number of words), shell, 'subsystem NAME' or 'forward HOST:PORT'.\nbrig then is the SSH server for that host and port, and does what is allowed on the real one as USER, with its own credentials.",
+					},
+					{
+						Name: "ssh-key",
+						Type: "[]string",
+						Help: "Private keys brig logs in to SSH servers with.",
+						Labels: map[string][]string{
+							"path": {
+								"file",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+					{
+						Name: "ssh-agent",
+						Type: "string",
+						Help: "Socket of the SSH agent brig logs in to SSH servers with.",
+						Defaults: []string{
+							"$SSH_AUTH_SOCK",
+						},
+						DefaultsOptional: []bool{true},
+					},
+					{
+						Name: "ssh-known-hosts",
+						Type: "[]string",
+						Help: "known_hosts files brig checks SSH servers' host keys against.",
+						Defaults: []string{
+							"$HOME/.ssh/known_hosts",
+						},
+					},
+					{
 						Name: "log",
 						Type: "string",
-						Help: "File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens and HTTP request it makes, with brig's decision.",
+						Help: "File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens, and HTTP or SSH request it makes, with brig's decision.",
 					},
 					{
 						Name: "log-format",

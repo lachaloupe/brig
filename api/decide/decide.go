@@ -17,6 +17,8 @@ const (
 	KindTCP = "tcp"
 	// KindHTTP is a request on a connection brig inspects as HTTP or HTTPS.
 	KindHTTP = "http"
+	// KindSSH is a request on a connection brig inspects as SSH.
+	KindSSH = "ssh"
 )
 
 // Op is an operation of the sandbox's.
@@ -31,6 +33,7 @@ type Op struct {
 	// Port is the port the sandbox connects to; 0 for DNS.
 	Port uint16  `json:"port,omitempty"`
 	HTTP *HTTPOp `json:"http,omitempty"`
+	SSH  *SSHOp  `json:"ssh,omitempty"`
 }
 
 // HTTPOp is an HTTP request.
@@ -43,28 +46,62 @@ type HTTPOp struct {
 	Path string `json:"path"`
 }
 
+// What an SSH client asks of a server.
+const (
+	// SSHExec runs a command.
+	SSHExec = "exec"
+	// SSHShell starts the user's login shell, which can run anything.
+	SSHShell = "shell"
+	// SSHSubsystem starts a subsystem, such as sftp.
+	SSHSubsystem = "subsystem"
+	// SSHForward opens a TCP connection from the server.
+	SSHForward = "forward"
+)
+
+// SSHOp is an SSH request.
+type SSHOp struct {
+	// User is the user the sandbox logs in as, and brig with it.
+	User string `json:"user"`
+	// Request is exec, shell, subsystem or forward.
+	Request string `json:"request"`
+	// TTY says the sandbox asked for a terminal, on which a command may do more than its words say: a pager runs other commands.
+	TTY bool `json:"tty,omitempty"`
+	// Command is an exec's command, as brig sends it to the server.
+	Command string `json:"command,omitempty"`
+	// Argv is the command's words, if it is plain words that a POSIX shell runs as they are: brig then quotes them again in Command.
+	// If it has anything a shell would expand or interpret, Argv is empty, and ArgvError says why: Command is then as the sandbox sent it.
+	Argv      []string `json:"argv,omitempty"`
+	ArgvError string   `json:"argv_error,omitempty"`
+	// Name is a subsystem's name.
+	Name string `json:"name,omitempty"`
+	// ToHost and ToPort are where a forward connects, from the server.
+	ToHost string `json:"to_host,omitempty"`
+	ToPort uint16 `json:"to_port,omitempty"`
+}
+
 // How brig inspects a connection: it serves the connection itself, asks about each request on it, and makes the allowed ones.
 const (
 	InspectHTTP  = "http"
 	InspectHTTPS = "https"
+	InspectSSH   = "ssh"
 )
 
 // Decision is a Decider's answer.
 type Decision struct {
 	Allow bool `json:"allow"`
-	// Reason says why, for the log, and for the sandbox when an HTTP request is refused.
+	// Reason says why, for the log, and for the sandbox when an HTTP or SSH request is refused.
 	Reason string `json:"reason,omitempty"`
 	// Inspect, for a TCP connection, is how brig inspects it; empty, the connection passes as it is.
 	Inspect string `json:"inspect,omitempty"`
-	// Local, for a TCP connection that passes or an HTTP request, lets brig connect to the host at a local address: loopback, private, link-local, and other addresses that aren't the internet's.
+	// Local, for a TCP connection that passes, or an HTTP or SSH request, lets brig connect to the host at a local address: loopback, private, link-local, and other addresses that aren't the internet's.
 	Local bool `json:"local,omitempty"`
 }
 
 // Result is what came of an operation brig carried out.
 type Result struct {
-	// Status is an HTTP request's status.
+	// Status is an HTTP request's status, or an SSH command's exit status, -1 if it had none.
 	Status int `json:"status,omitempty"`
-	// Sent and Received are the bytes the sandbox sent and received: a connection's, or a request's and a response's bodies.
+	// Sent and Received are the bytes the sandbox sent and received: a connection's, an HTTP request's and its response's bodies, or an SSH command's input and output.
 	Sent     int64 `json:"sent"`
 	Received int64 `json:"received"`
 	// Duration is how long the operation took, in milliseconds.
@@ -78,7 +115,7 @@ type Decider interface {
 	// Decide decides on op.
 	// An error refuses op.
 	Decide(ctx context.Context, op Op) (Decision, error)
-	// Done tells what came of an allowed op, once it ended: a TCP connection that passed, or an HTTP request.
+	// Done tells what came of an allowed op, once it ended: a TCP connection that passed, or an HTTP or SSH request.
 	Done(op Op, r Result)
 }
 

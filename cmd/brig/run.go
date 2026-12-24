@@ -66,7 +66,23 @@ type RunArgs struct {
 	// brig then checks each request to that host and port, and refuses the others.
 	AllowHTTP []string
 
-	// File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens and HTTP request it makes, with brig's decision.
+	// What the sandbox may do over SSH: 'USER@HOST[:PORT] REQUEST', where USER may be * for any, and REQUEST is 'exec WORDS' (a command: in a word, * matches any characters but /, and ** any; the word ** matches any number of words), shell, 'subsystem NAME' or 'forward HOST:PORT'.
+	// brig then is the SSH server for that host and port, and does what is allowed on the real one as USER, with its own credentials.
+	AllowSSH []string
+
+	// Private keys brig logs in to SSH servers with.
+	//cli:path=file
+	SSHKey []string
+
+	// Socket of the SSH agent brig logs in to SSH servers with.
+	//cli:default?=$SSH_AUTH_SOCK
+	SSHAgent string
+
+	// known_hosts files brig checks SSH servers' host keys against.
+	//cli:default=$HOME/.ssh/known_hosts
+	SSHKnownHosts []string
+
+	// File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens, and HTTP or SSH request it makes, with brig's decision.
 	Log string
 
 	// Format of the log: text or json (one object per line).
@@ -104,6 +120,21 @@ func run(ctx context.Context, args RunArgs) (err error) {
 			return err
 		}
 		rules.HTTP = append(rules.HTTP, r)
+	}
+	for _, a := range args.AllowSSH {
+		r, err := policy.ParseSSHRule(a)
+		if err != nil {
+			return err
+		}
+		rules.SSH = append(rules.SSH, r)
+	}
+	var creds sshCredentials
+	if args.Net == NetTAP && len(rules.SSH) > 0 {
+		var err error
+		if creds, err = loadSSH(args); err != nil {
+			return err
+		}
+		defer creds.close()
 	}
 	mounts, err := mount.ParseAll(args.Mount)
 	if err != nil {
@@ -169,14 +200,14 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		Stderr:   cli.Stderr(ctx),
 	}
 	if args.Net == NetTAP {
-		closeNetwork, err := network(&c, policy.NewSession(rules, id), log)
+		closeNetwork, err := network(&c, policy.NewSession(rules, id), creds, log)
 		if err != nil {
 			return err
 		}
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -215,7 +246,13 @@ func protectedPaths(args RunArgs) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log}, nil
+	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log}
+	if len(args.AllowSSH) > 0 {
+		paths = append(paths, args.SSHAgent)
+		paths = append(paths, args.SSHKey...)
+		paths = append(paths, args.SSHKnownHosts...)
+	}
+	return paths, nil
 }
 
 // status is the exit status of a command that ended with err, or -1 if it didn't run, or was killed.

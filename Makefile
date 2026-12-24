@@ -89,7 +89,7 @@ $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
 		-v $(CURDIR)/bin/cover/brig:/usr/local/bin/brig:ro -v $(CURDIR)/e2e:/e2e:ro \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
-		$(IMAGE) /$*
+		$(IMAGE) timeout -s KILL 300 /$*
 
 cover:
 	$(GO) sh -ec 'go tool covdata textfmt -i=cov/unit,cov/e2e -o cov/all.txt; ci/coverage.sh cov/all.txt'

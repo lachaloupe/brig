@@ -3,7 +3,6 @@ package policy
 import (
 	"errors"
 	"fmt"
-	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +16,7 @@ type HTTPRule struct {
 	Methods []string
 	// Scheme is http or https.
 	Scheme string
-	Host   host
+	Host   Host
 	Port   uint16
 	// path matches the request's path: the query isn't matched.
 	path *regexp.Regexp
@@ -62,20 +61,7 @@ func parseHTTPRule(s string) (r HTTPRule, err error) {
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		authority, path = rest[:i], rest[i:]
 	}
-	if strings.Contains(authority, ":") {
-		h, p, err := net.SplitHostPort(authority)
-		if err != nil {
-			return r, err
-		}
-		if r.Port, err = parsePort(p); err != nil {
-			return r, err
-		}
-		if r.Port == 0 {
-			return r, errors.New("want a single port")
-		}
-		authority = h
-	}
-	if r.Host, err = parseHost(authority); err != nil {
+	if r.Host, r.Port, err = parseAuthority(authority, r.Port); err != nil {
 		return r, err
 	}
 	r.path, err = parsePath(path)
@@ -84,7 +70,7 @@ func parseHTTPRule(s string) (r HTTPRule, err error) {
 
 // names reports whether r is about the requests to host on port.
 func (r HTTPRule) names(host string, port uint16) bool {
-	return r.Host.matches(host) && r.Port == port
+	return r.Host.Matches(host) && r.Port == port
 }
 
 // matches reports whether r allows op, an HTTP request.

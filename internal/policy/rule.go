@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// host matches a host: a name, "*.name" for the names under it (not name itself), an IP address, or "*" for any.
-type host string
+// Host matches a host: a name, "*.name" for the names under it (not name itself), an IP address, or "*" for any.
+type Host string
 
 var nameRE = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$`)
 
@@ -22,7 +22,8 @@ func IsName(s string) bool {
 	return nameRE.MatchString(s) && err != nil && strings.Trim(last, "0123456789") != ""
 }
 
-func parseHost(s string) (host, error) {
+// ParseHost parses a name, *.name, an IP address or *.
+func ParseHost(s string) (Host, error) {
 	if s == "" {
 		return "", errors.New("no host")
 	}
@@ -31,16 +32,16 @@ func parseHost(s string) (host, error) {
 	}
 	if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
 		// As the sandbox's connections have it.
-		return host(a.Unmap().String()), nil
+		return Host(a.Unmap().String()), nil
 	}
 	name := strings.ToLower(strings.TrimSuffix(s, "."))
 	if !IsName(strings.TrimPrefix(name, "*.")) {
 		return "", fmt.Errorf("bad host %q: want a name, *.name, an IP address or *", s)
 	}
-	return host(name), nil
+	return Host(name), nil
 }
 
-func (h host) matches(name string) bool {
+func (h Host) Matches(name string) bool {
 	switch {
 	case h == "*":
 		return true
@@ -53,7 +54,7 @@ func (h host) matches(name string) bool {
 }
 
 // exact says h names a single host: only then may brig connect to it at a local address, as anyone may have a name that a wildcard matches lead to one.
-func (h host) exact() bool {
+func (h Host) exact() bool {
 	return !strings.HasPrefix(string(h), "*")
 }
 
@@ -69,9 +70,29 @@ func parsePort(s string) (uint16, error) {
 	return uint16(p), nil
 }
 
+// parseAuthority parses "host[:port]", whose port is port if it has none.
+func parseAuthority(s string, port uint16) (Host, uint16, error) {
+	name := s
+	if strings.Contains(s, ":") {
+		var p string
+		var err error
+		if name, p, err = net.SplitHostPort(s); err != nil {
+			return "", 0, err
+		}
+		if port, err = parsePort(p); err != nil {
+			return "", 0, err
+		}
+		if port == 0 {
+			return "", 0, errors.New("want a single port")
+		}
+	}
+	h, err := ParseHost(name)
+	return h, port, err
+}
+
 // TCPRule lets connections to a host and port through as they are.
 type TCPRule struct {
-	Host host
+	Host Host
 	// Port is a port, or 0 for any.
 	Port uint16
 }
@@ -81,7 +102,7 @@ func ParseTCPRule(s string) (TCPRule, error) {
 	var r TCPRule
 	h, p, err := net.SplitHostPort(s)
 	if err == nil {
-		r.Host, err = parseHost(h)
+		r.Host, err = ParseHost(h)
 	}
 	if err == nil {
 		r.Port, err = parsePort(p)
@@ -93,5 +114,5 @@ func ParseTCPRule(s string) (TCPRule, error) {
 }
 
 func (r TCPRule) matches(name string, port uint16) bool {
-	return r.Host.matches(name) && (r.Port == 0 || r.Port == port)
+	return r.Host.Matches(name) && (r.Port == 0 || r.Port == port)
 }

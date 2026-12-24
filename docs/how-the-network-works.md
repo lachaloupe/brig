@@ -32,13 +32,18 @@ brig decides on the connection, by its name and port, while the sandbox's SYN wa
 
 - **deny**: the sandbox gets a reset;
 - **pass**: brig resolves the name with the host's DNS, dials it, and splices the two connections;
-- **http** or **https**: brig serves the connection itself.
+- **http**, **https** or **ssh**: brig serves the connection itself.
 
 ## HTTP and HTTPS
 
 For HTTPS, brig ends the TLS with a certificate for the name, from the sandbox's CA (package [internal/proxy](../internal/proxy)).
 It asks the decider about each request, and makes the allowed ones itself, over HTTP/2 or HTTP/1.1, on connections of its own, which no other connection of the sandbox's shares.
 Responses stream as they come.
+
+## SSH
+
+brig is the SSH server, with a host key that the sandbox's SSH CA signed for the name.
+It asks the decider about each command, shell, subsystem and forward, and asks the real server for the allowed ones, on a connection of its own.
 
 ## Why TAP
 
