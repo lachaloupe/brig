@@ -1,6 +1,6 @@
 // Package action is brig's actions: operations the sandbox asks brig for by name, with arguments, which brig does itself, with its own credentials.
 //
-// The sandbox says what it wants, in arguments that the action's parameters check, and the action, which it can't change, makes the request: an SSH command of exact words, or an HTTP request.
+// The sandbox says what it wants, in arguments that the action's parameters check, and the action, which it can't change, makes the request: an SSH command of exact words, an HTTP request, or a sandbox of a profile's.
 package action
 
 import (
@@ -26,6 +26,7 @@ type Action struct {
 	Params      map[string]*Param `yaml:"params"`
 	SSH         *SSH              `yaml:"ssh"`
 	HTTP        *HTTP             `yaml:"http"`
+	Sandbox     *Sandbox          `yaml:"sandbox"`
 	// Timeout is how long the action may take, 5m by default.
 	Timeout time.Duration `yaml:"timeout"`
 }
@@ -52,6 +53,15 @@ type HTTP struct {
 	JSON any `yaml:"json"`
 	// Form is the body, as a form.
 	Form map[string]string `yaml:"form"`
+}
+
+// Sandbox starts a sandbox of a profile's, with the profile's rights, not the caller's.
+type Sandbox struct {
+	Profile string `yaml:"profile"`
+	// Args are words after the profile's command.
+	Args []string `yaml:"args"`
+	// Background answers at once, with the sandbox's ID.
+	Background bool `yaml:"background"`
 }
 
 // Set is actions by name.
@@ -138,17 +148,30 @@ func (a *Action) check() error {
 			return fmt.Errorf("parameter %s: %w", name, err)
 		}
 	}
+	kinds := 0
+	for _, is := range []bool{a.SSH != nil, a.HTTP != nil, a.Sandbox != nil} {
+		if is {
+			kinds++
+		}
+	}
 	switch {
-	case a.SSH != nil && a.HTTP == nil:
+	case kinds != 1:
+		return errors.New("want ssh, http or sandbox, and only one")
+	case a.SSH != nil:
 		if err := a.checkSSH(); err != nil {
 			return fmt.Errorf("ssh: %w", err)
 		}
-	case a.HTTP != nil && a.SSH == nil:
+	case a.HTTP != nil:
 		if err := a.checkHTTP(); err != nil {
 			return fmt.Errorf("http: %w", err)
 		}
 	default:
-		return errors.New("want ssh or http, and only one")
+		if a.Sandbox.Profile == "" {
+			return errors.New("sandbox: want a profile")
+		}
+		if err := a.checkWords(a.Sandbox.Args); err != nil {
+			return fmt.Errorf("sandbox: %w", err)
+		}
 	}
 	return nil
 }
@@ -166,7 +189,15 @@ func (a *Action) checkSSH() error {
 			return err
 		}
 	}
-	for _, w := range s.Argv {
+	if err := a.checkWords(s.Argv); err != nil {
+		return err
+	}
+	return a.checkTemplate(s.Stdin)
+}
+
+// checkWords checks words, templates of a command's.
+func (a *Action) checkWords(words []string) error {
+	for _, w := range words {
 		if m := spreadRE.FindStringSubmatch(w); m != nil {
 			if p := a.Params[m[1]]; p == nil || p.Type != "array" {
 				return fmt.Errorf("%q: no array parameter %s", w, m[1])
@@ -185,7 +216,7 @@ func (a *Action) checkSSH() error {
 			}
 		}
 	}
-	return a.checkTemplate(s.Stdin)
+	return nil
 }
 
 // optionRE matches a word that is an option of an argument's choice.

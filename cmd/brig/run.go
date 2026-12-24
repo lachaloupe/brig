@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/lachaloupe/brig/api/decide"
@@ -110,6 +113,10 @@ type RunArgs struct {
 	//cli:default=0
 	Children int
 
+	// Sandboxes that the sandbox actions of --actions may run at once in all, with those of the sandboxes they start.
+	//cli:default=8
+	ActionSandboxes int
+
 	// Plugins, that say what the requests are, for the decider, and sign the allowed ones with credentials of their own: PATH, or PATH@sha256:HEX for an executable of that digest only.
 	Plugin []string
 
@@ -144,7 +151,7 @@ func RunRun(ctx context.Context, args RunArgs) error {
 		return err
 	}
 	err := run(ctx, args)
-	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok {
+	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok && callerOf(ctx) == nil {
 		// The command's own failure, which it reported itself.
 		os.Exit(exit.Code)
 	}
@@ -152,6 +159,7 @@ func RunRun(ctx context.Context, args RunArgs) error {
 }
 
 func run(ctx context.Context, args RunArgs) (err error) {
+	by := callerOf(ctx)
 	rules, err := parseRules(args.Default, args.AllowTCP, args.AllowHTTP, args.AllowSSH)
 	if err != nil {
 		return err
@@ -204,6 +212,9 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if args.Children < 0 {
 		return errors.New("--children can't be negative")
 	}
+	if args.ActionSandboxes < 0 {
+		return errors.New("--action-sandboxes can't be negative")
+	}
 	if args.Children > 0 && args.Net != NetTAP {
 		return errors.New("--children wants --net tap")
 	}
@@ -217,8 +228,18 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		}
 		decider, n.Granted = g, g.Granted
 	}
-	for _, a := range n.Actions {
+	startsProfiles := false
+	for name, a := range n.Actions {
 		usesSSH = usesSSH || a.SSH != nil
+		if a.Sandbox == nil {
+			continue
+		}
+		startsProfiles = true
+		if p, err := findProfile(a.Sandbox.Profile); err != nil {
+			return fmt.Errorf("action %s: %w", name, err)
+		} else if p == nil {
+			return fmt.Errorf("action %s: no profile %q", name, a.Sandbox.Profile)
+		}
 	}
 	// A decider may have brig inspect SSH, or not.
 	var noSSH error
@@ -235,7 +256,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		return err
 	}
 	var tty *os.File
-	if term.IsTerminal(int(os.Stdin.Fd())) {
+	if by == nil && term.IsTerminal(int(os.Stdin.Fd())) {
 		tty = os.Stdin
 	}
 	protected, err := protectedPaths(args, usesSSH, n.Sockets)
@@ -255,11 +276,28 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	}
 
 	id := sandbox.NewID()
-	log, closeLog, err := openLog(ctx, args.Log, args.LogFormat)
-	if err != nil {
-		return err
+	out := cli.Stderr(ctx)
+	var untrusted []string
+	depth, slots := 0, &child.Slots{Max: args.ActionSandboxes}
+	if by != nil {
+		// Its stderr is the sandbox's that called it.
+		id, depth, slots, untrusted, out = by.id, by.depth, by.slots, slices.Clone(by.untrusted), io.Discard
+		if err := mount.CheckOwn(protected, untrusted); err != nil {
+			return err
+		}
 	}
-	defer closeLog()
+	var log *slog.Logger
+	if by != nil && args.Log == "" {
+		log = by.log
+	} else {
+		l, closeLog, err := openLog(ctx, args.Log, args.LogFormat)
+		if err != nil {
+			return err
+		}
+		defer closeLog()
+		log = l
+	}
+	called := caller{slots: slots, log: log}
 	if noSSH != nil {
 		log.Warn("no SSH credentials", "error", noSSH)
 	}
@@ -291,7 +329,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if err != nil {
 		return err
 	}
-	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, append(protected, states...)); err != nil {
+	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, append(protected, states...), untrusted); err != nil {
 		return err
 	}
 	env := environ(tty != nil)
@@ -300,7 +338,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 			return err
 		}
 	} else {
-		b := stepRunner{Rules: &policy.Policy{AllowByDefault: true}, Runsc: args.Runsc, Debug: args.Debug, Work: work.Path, Log: log, Out: cli.Stderr(ctx)}
+		b := stepRunner{Rules: &policy.Policy{AllowByDefault: true}, Runsc: args.Runsc, Debug: args.Debug, Work: work.Path, Log: log, Out: out}
 		img, err := resolveImage(ctx, images, args.Image, b)
 		if err != nil {
 			return err
@@ -333,8 +371,23 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		return err
 	}
 	h := &host{net: n, tap: args.Net == NetTAP, work: work.Path}
-	if args.Children > 0 {
-		h.children = &child.Group{Max: args.Children, Run: h.run, Rules: childRules, Log: log}
+	if args.Children > 0 || startsProfiles {
+		for _, m := range mounts {
+			if !m.ReadOnly {
+				untrusted = append(untrusted, m.Source)
+			}
+		}
+		called.untrusted = untrusted
+		h.children = &child.Group{
+			Children: &child.Slots{Max: args.Children},
+			Profiles: slots,
+			Run:      h.run,
+			Rules:    childRules,
+			Log:      log,
+			RunProfile: func(ctx context.Context, p child.Profile) error {
+				return runCalled(ctx, p, called)
+			},
+		}
 	}
 	s := child.Sandbox{
 		Config: sandbox.Config{
@@ -354,6 +407,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		},
 		Session: policy.NewSession(decider, id),
 		Log:     log.With("sandbox", id),
+		Depth:   depth,
 	}
 	s.Log.Info("sandbox start", "profile", profileName(ctx), "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "grants", args.Grants, "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount, "children", args.Children)
 	start := time.Now()
@@ -390,7 +444,7 @@ func (h *host) run(ctx context.Context, s child.Sandbox) (err error) {
 		closeChildren := func() {}
 		if h.children != nil {
 			children := h.children.Serve(ctx, s)
-			n.Tools, closeChildren = children.Tools(), children.Close
+			n.Tools, n.Sandbox, closeChildren = children.Tools(), children.StartProfile, children.Close
 		}
 		closeNetwork, err := network(&s.Config, n)
 		if err != nil {

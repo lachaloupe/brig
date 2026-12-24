@@ -91,6 +91,20 @@ func (f *fake) run(ctx context.Context, s Sandbox) error {
 	return nil
 }
 
+func (f *fake) runProfile(ctx context.Context, p Profile) error {
+	fmt.Fprint(p.Stdout, p.ID, " ", p.Depth, " ", strings.Join(p.Args, " "))
+	switch p.Name {
+	case "exit":
+		return &sandbox.ExitError{Code: 3}
+	case "fail":
+		return errors.New("at /run/brig")
+	case "sleep":
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
 type decider struct {
 	mu   sync.Mutex
 	ops  []decide.Op
@@ -112,7 +126,7 @@ func (d *decider) Done(_ decide.Op, r decide.Result) {
 
 func setup(t *testing.T, max int) (*fake, *decider, *Server) {
 	f, d := &fake{nested: make(chan *Server, maxDepth)}, &decider{}
-	f.group = &Group{Max: max, Run: f.run, Log: slog.New(slog.DiscardHandler), Rules: func(op *decide.ChildOp) (*policy.Policy, error) {
+	f.group = &Group{Children: &Slots{Max: max}, Profiles: &Slots{Max: 1}, Run: f.run, RunProfile: f.runProfile, Log: slog.New(slog.DiscardHandler), Rules: func(op *decide.ChildOp) (*policy.Policy, error) {
 		if op.Default == "bad" {
 			return nil, errors.New("bad rules")
 		}
@@ -256,8 +270,8 @@ func TestBackground(t *testing.T) {
 	if len(d.done) != done+1 || d.done[done].Error == "" {
 		t.Errorf("told of %+v", d.done)
 	}
-	if s.group.running != 0 {
-		t.Errorf("%d places taken", s.group.running)
+	if s.group.Children.taken != 0 {
+		t.Errorf("%d places taken", s.group.Children.taken)
 	}
 }
 
@@ -297,5 +311,48 @@ func TestNested(t *testing.T) {
 	}
 	if tools := s.Tools(); tools != nil {
 		t.Errorf("one %d deep has %d tools", maxDepth, len(tools))
+	}
+}
+
+func TestProfile(t *testing.T) {
+	f, _, s := setup(t, 0)
+	if tools := s.Tools(); len(tools) != 2 {
+		t.Errorf("%d tools with no children", len(tools))
+	}
+	r, err := s.StartProfile(t.Context(), "echo", []string{"a", "b"}, false)
+	if err != nil || !r.OK || !strings.HasSuffix(r.Stdout, " 1 a b") {
+		t.Errorf("%+v, %v", r, err)
+	}
+	if r, err := s.StartProfile(t.Context(), "exit", nil, false); err != nil || r.OK || *r.ExitStatus != 3 {
+		t.Errorf("%+v, %v", r, err)
+	}
+	// Its caller hears of brig's own failures from its log only.
+	if r, err := s.StartProfile(t.Context(), "fail", nil, false); err == nil {
+		t.Errorf("%+v", r)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.StartProfile(ctx, "sleep", nil, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("one no longer waited for: %v", err)
+	}
+
+	r, err = s.StartProfile(ctx, "sleep", nil, true)
+	if err != nil || !r.OK || r.Sandbox == "" {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if _, err := s.StartProfile(t.Context(), "echo", nil, false); err == nil || !strings.Contains(err.Error(), "1 sandboxes run already") {
+		t.Errorf("a second: %v", err)
+	}
+	if _, st, body := call(t, s, "status", `{"id": "`+r.Sandbox+`"}`); st.State != running || st.Profile != "sleep" {
+		t.Error(body)
+	}
+	if _, st, body := call(t, s, "stop", `{"id": "`+r.Sandbox+`"}`); st.State != stopped {
+		t.Error(body)
+	}
+
+	deep := f.group.Serve(t.Context(), Sandbox{Session: s.parent.Session, Log: s.parent.Log, Depth: maxDepth})
+	defer deep.Close()
+	if _, err := deep.StartProfile(t.Context(), "echo", nil, false); err == nil {
+		t.Error("it started one too deep")
 	}
 }

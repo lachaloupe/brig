@@ -116,30 +116,34 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[21]; p.Value != nil {
-						s.Plugin = p.Value.([]string)
+						s.ActionSandboxes = p.Value.(int)
 					}
 
 					if p := cmd.Args[22]; p.Value != nil {
-						s.SSHKey = p.Value.([]string)
+						s.Plugin = p.Value.([]string)
 					}
 
 					if p := cmd.Args[23]; p.Value != nil {
-						s.SSHAgent = p.Value.(string)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[24]; p.Value != nil {
-						s.SSHKnownHosts = p.Value.([]string)
+						s.SSHAgent = p.Value.(string)
 					}
 
 					if p := cmd.Args[25]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.SSHKnownHosts = p.Value.([]string)
 					}
 
 					if p := cmd.Args[26]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.Log = p.Value.(string)
 					}
 
 					if p := cmd.Args[27]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[28]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -326,6 +330,14 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Help: "Sandboxes that the sandbox may run beside it at once, and they beside them, 3 levels deep at most, each with no more than its rights: it starts them as actions, sandbox-start, sandbox-status and sandbox-stop, at http://brig.internal/.",
 						Defaults: []string{
 							"0",
+						},
+					},
+					{
+						Name: "action-sandboxes",
+						Type: "int",
+						Help: "Sandboxes that the sandbox actions of --actions may run at once in all, with those of the sandboxes they start.",
+						Defaults: []string{
+							"8",
 						},
 					},
 					{

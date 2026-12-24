@@ -4,7 +4,9 @@ package child
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"path"
@@ -34,40 +36,56 @@ type Sandbox struct {
 	sandbox.Config
 	Session *policy.Session
 	Log     *slog.Logger
-	depth   int
+	// Depth is how many sandboxes started the next one, up to it.
+	Depth int
+}
+
+// Profile is a sandbox of a profile's, which an action starts, with the profile's rights, not its parent's.
+type Profile struct {
+	Name string
+	// Args come after the profile's command.
+	Args           []string
+	ID             string
+	Depth          int
+	Stdout, Stderr io.Writer
+}
+
+// Slots are how many sandboxes may run at once.
+type Slots struct {
+	Max int
+
+	mu    sync.Mutex
+	taken int
+}
+
+func (s *Slots) take() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.taken >= s.Max {
+		return refuse(http.StatusTooManyRequests, "%d sandboxes run already, the most at once", s.Max)
+	}
+	s.taken++
+	return nil
+}
+
+func (s *Slots) free() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.taken--
 }
 
 // Group is the sandboxes that brig run's own sandbox starts, and those they do.
 type Group struct {
-	// Max is how many may run at once.
-	Max int
+	// Children are the slots of those that may do no more than their parent, and Profiles those of profiles'.
+	Children, Profiles *Slots
 	// Run runs a sandbox until it ends.
 	Run func(ctx context.Context, s Sandbox) error
 	// Rules parses a sandbox's own rules.
 	Rules func(op *decide.ChildOp) (*policy.Policy, error)
 	// Log is that of them all.
 	Log *slog.Logger
-
-	mu      sync.Mutex
-	running int
-}
-
-// take takes one of the Max places, if one is free.
-func (g *Group) take() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.running >= g.Max {
-		return refuse(http.StatusTooManyRequests, "%d sandboxes run already, the most at once", g.Max)
-	}
-	g.running++
-	return nil
-}
-
-// free gives a place back.
-func (g *Group) free() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.running--
+	// RunProfile runs a profile's sandbox until it ends.
+	RunProfile func(ctx context.Context, p Profile) error
 }
 
 // Server starts sandboxes for one, their parent.
@@ -103,8 +121,12 @@ func (s *Server) Close() {
 }
 
 type child struct {
-	id      string
+	id string
+	// profile is its profile's name, if it has one.
+	profile string
 	command []string
+	// slots are those it takes one of.
+	slots   *Slots
 	started time.Time
 	stop    context.CancelFunc
 	// done closes once it ended.
@@ -115,6 +137,8 @@ type child struct {
 	ended  time.Time
 	state  string
 	status *int
+	// err is what Run returned.
+	err error
 }
 
 // States of a child.
@@ -127,6 +151,7 @@ const (
 // State is how a child goes, as its parent is told.
 type State struct {
 	ID      string   `json:"id"`
+	Profile string   `json:"profile,omitempty"`
 	Command []string `json:"command"`
 	// State is running, exited or stopped.
 	State string `json:"state"`
@@ -148,7 +173,7 @@ func (c *child) now(output bool) State {
 	if end.IsZero() {
 		end = time.Now()
 	}
-	st := State{ID: c.id, Command: c.command, State: c.state, ExitStatus: c.status, Started: c.started, Duration: end.Sub(c.started).Milliseconds()}
+	st := State{ID: c.id, Profile: c.profile, Command: c.command, State: c.state, ExitStatus: c.status, Started: c.started, Duration: end.Sub(c.started).Milliseconds()}
 	if output {
 		var more, moreErr bool
 		st.Stdout, more = c.stdout.get()
@@ -209,48 +234,98 @@ func (s *Server) start(ctx context.Context, op decide.ChildOp) (State, error) {
 	}
 
 	// Before the decision, so that a sandbox doesn't have a decider asked, or someone, about more at once.
-	if err := s.group.take(); err != nil {
+	if err := s.group.Children.take(); err != nil {
 		return State{}, err
 	}
 	asked, d := p.Session.Decide(ctx, decide.Op{Kind: decide.KindSandbox, Child: &op})
 	log := p.Log.With("op", asked.ID, "command", op.Command, "mounts", op.Mounts, "reason", d.Reason)
 	if !d.Allow {
-		s.group.free()
+		s.group.Children.free()
 		log.Info("sandbox", "decision", "deny")
 		return State{}, refuse(http.StatusForbidden, "a sandbox is not allowed: %s", d.Reason)
 	}
-	c := &child{id: sandbox.NewID(), command: op.Command, started: time.Now(), state: running, done: make(chan struct{})}
+	c := &child{id: sandbox.NewID(), command: op.Command, slots: s.group.Children}
+	run := Sandbox{Config: p.Config, Session: p.Session.Child(c.id, own), Depth: p.Depth + 1}
+	run.ID, run.Args, run.Dir, run.Env, run.Mounts = c.id, op.Command, op.Dir, env, mounts
+	run.TTY, run.Stdin, run.Stdout, run.Stderr = nil, strings.NewReader(op.Stdin), &c.stdout, &c.stderr
+	run.Log = s.group.Log.With("sandbox", c.id, "parents", run.Session.Parents())
+	st, err := s.launch(ctx, c, op.Background, func(ctx context.Context) error {
+		log.Info("sandbox", "decision", "allow", "id", c.id, "background", op.Background)
+		run.Log.Info("sandbox start", "command", op.Command, "default", op.Default, "tcp", op.AllowTCP, "http", op.AllowHTTP, "ssh", op.AllowSSH, "mounts", op.Mounts)
+		err := s.group.Run(ctx, run)
+		res := decide.Result{Status: sandbox.Status(err), Duration: decide.Since(c.started)}
+		if err != nil {
+			res.Error = err.Error()
+		}
+		run.Log.Info("sandbox end", "status", res.Status, "duration", time.Since(c.started).Round(time.Millisecond), "error", err)
+		p.Session.Done(asked, res)
+		return err
+	})
+	if err != nil {
+		log.Info("sandbox", "decision", "deny", "error", err)
+		p.Session.Done(asked, decide.Result{Error: err.Error()})
+	}
+	return st, err
+}
+
+// StartProfile starts a sandbox of the profile name, with args, for an action, and waits for it to end, unless in the background: one that ctx ends before is stopped.
+func (s *Server) StartProfile(ctx context.Context, name string, args []string, background bool) (*action.Result, error) {
+	if s.parent.Depth >= maxDepth {
+		return nil, refuse(http.StatusForbidden, "%d sandboxes started one another up to this one, the most", maxDepth)
+	}
+	c := &child{id: sandbox.NewID(), profile: name, command: args, slots: s.group.Profiles}
+	if err := c.slots.take(); err != nil {
+		return nil, err
+	}
+	log := s.parent.Log.With("profile", name, "id", c.id)
+	st, err := s.launch(ctx, c, background, func(ctx context.Context) error {
+		log.Info("sandbox", "background", background)
+		err := s.group.RunProfile(ctx, Profile{Name: name, Args: args, ID: c.id, Depth: s.parent.Depth + 1, Stdout: &c.stdout, Stderr: &c.stderr})
+		if !ended(err) && ctx.Err() == nil {
+			log.Error("sandbox", "error", err)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if background {
+		return &action.Result{OK: true, Sandbox: c.id}, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if !ended(c.err) && st.State != stopped {
+		return nil, c.err
+	}
+	return &action.Result{OK: *st.ExitStatus == 0, ExitStatus: st.ExitStatus, Stdout: st.Stdout, Stderr: st.Stderr, Truncated: st.Truncated}, nil
+}
+
+// ended says that err is that of a sandbox whose command ended, by itself.
+func ended(err error) bool {
+	_, exit := errors.AsType[*sandbox.ExitError](err)
+	return err == nil || exit
+}
+
+// launch has run run c, which has its slot, until c's stop or the parent's end, and waits for it to end, unless in the background: if ctx ends before, it stops it.
+// It returns an error if c can't start.
+func (s *Server) launch(ctx context.Context, c *child, background bool, run func(context.Context) error) (State, error) {
+	c.started, c.state, c.done = time.Now(), running, make(chan struct{})
 	cctx, stop := context.WithCancel(s.ctx)
 	c.stop = stop
 	if err := s.add(c); err != nil {
 		stop()
-		s.group.free()
-		log.Info("sandbox", "decision", "deny", "error", err)
-		p.Session.Done(asked, decide.Result{Error: err.Error()})
+		c.slots.free()
 		return State{}, err
 	}
-	log.Info("sandbox", "decision", "allow", "id", c.id, "background", op.Background)
-
-	run := Sandbox{Config: p.Config, Session: p.Session.Child(c.id, own), depth: p.depth + 1}
-	run.ID, run.Args, run.Dir, run.Env, run.Mounts = c.id, op.Command, op.Dir, env, mounts
-	run.TTY, run.Stdin, run.Stdout, run.Stderr = nil, strings.NewReader(op.Stdin), &c.stdout, &c.stderr
-	run.Log = s.group.Log.With("sandbox", c.id, "parents", run.Session.Parents())
 	go func() {
 		defer s.wg.Done()
-		run.Log.Info("sandbox start", "command", op.Command, "default", op.Default, "tcp", op.AllowTCP, "http", op.AllowHTTP, "ssh", op.AllowSSH, "mounts", op.Mounts)
-		err := s.group.Run(cctx, run)
-		status := sandbox.Status(err)
-		s.end(c, status, cctx.Err() != nil)
+		defer close(c.done)
+		err := run(cctx)
+		s.end(c, err, cctx.Err() != nil)
 		stop()
-		res := decide.Result{Status: status, Duration: decide.Since(c.started)}
-		if err != nil {
-			res.Error = err.Error()
-		}
-		run.Log.Info("sandbox end", "status", status, "duration", time.Since(c.started).Round(time.Millisecond), "error", err)
-		p.Session.Done(asked, res)
-		close(c.done)
 	}()
-	if op.Background {
+	if background {
 		return c.now(false), nil
 	}
 	select {
@@ -274,16 +349,17 @@ func (s *Server) add(c *child) error {
 	return nil
 }
 
-// end says that c ended, gives its place back, and forgets the first ended ones over maxEnded.
-func (s *Server) end(c *child, status int, stop bool) {
+// end says that c ended, gives its slot back, and forgets the first ended ones over maxEnded.
+func (s *Server) end(c *child, err error, stop bool) {
+	status := sandbox.Status(err)
 	c.mu.Lock()
-	c.ended, c.status, c.state = time.Now(), &status, exited
+	c.ended, c.status, c.state, c.err = time.Now(), &status, exited, err
 	if stop {
 		c.state = stopped
 	}
 	c.mu.Unlock()
 
-	s.group.free()
+	c.slots.free()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

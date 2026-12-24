@@ -124,7 +124,7 @@ ok 'log: no credential' sh -c "! grep s3cret $log"
 refused 'must not reach' 'a mount that holds the actions' brig run --actions /tmp/actions.yaml --ssh-key /tmp/key --mount /tmp true
 refused 'wants --net tap' 'no network' brig run --net none --actions /tmp/actions.yaml true
 echo 'actions: {x: {}}' >/tmp/bad.yaml
-refused 'want ssh or http' 'a bad action' brig run --actions /tmp/bad.yaml true
+refused 'want ssh, http or sandbox' 'a bad action' brig run --actions /tmp/bad.yaml true
 
 echo '== examples'
 # web1: its apt-get and curl say what they are asked, and its homes and system have a needle each, and links to each other.

@@ -220,8 +220,12 @@ func (p *profile) line(argv, args []string) ([]string, error) {
 	if len(args) > 2 && args[1] == "--" {
 		command = args[2:]
 	}
-	// The command's words are its own, even one that starts with -.
-	return slices.Concat([]string{"run"}, p.Flags, flags[1:], []string{"--"}, command), nil
+	return p.run(flags[1:], command), nil
+}
+
+// run is the command line of a brig run with p's flags, then more, and command, whose words are its own, even one that starts with -.
+func (p *profile) run(more, command []string) []string {
+	return slices.Concat([]string{"run"}, p.Flags, more, []string{"--"}, command)
 }
 
 // profileKey is that of a context's *profile, which brig run runs.

@@ -1,6 +1,6 @@
 # Actions
 
-An action is an operation that the sandbox asks brig for by name, with arguments, and that brig does itself, with its own credentials: an SSH command of exact words, or an HTTP request.
+An action is an operation that the sandbox asks brig for by name, with arguments, and that brig does itself, with its own credentials: an SSH command of exact words, an HTTP request, or a sandbox with rights of its own.
 The sandbox says what it wants; the action, which it can't change, makes the request.
 Prefer an action to an SSH rule, or to a rule on a request's body, for what matters: there is nothing to parse, and so nothing to hide in an encoding.
 
@@ -53,11 +53,34 @@ An optional argument that isn't given is nothing where it is all there is, a wor
 - `http` makes the request, signed by the plugin that signs for its host, if any (`--header`, `--plugin`).
   Its `method` is `GET`, or `POST` with a body, unless it says otherwise.
   It follows no redirect.
+- `sandbox: {profile: NAME, args: [...]}` runs a sandbox of a [profile](sandboxes.md#profiles), as `brig run NAME` would, with `args`, as `argv`'s, after the profile's command: with the profile's rights, which are yours to give, not the caller's.
+  With `background: true`, it answers at once, with an ID for `sandbox-status` and `sandbox-stop` (see [below](#sandboxes-with-rights-of-their-own)).
 - `timeout` is how long an action may take, 5 minutes by default.
   It ends too if the sandbox stops waiting for it, which doesn't undo what it did, nor stop what a server still does: have a long command limit itself, with `timeout`.
 
 The servers are yours: brig connects to them even at a local address.
 What they answer goes to the sandbox: one that repeats a request's headers gives it the credential.
+
+## Sandboxes with rights of their own
+
+An agent that must not reach a database may ask for a report on it, that another sandbox makes:
+
+```yaml
+actions:
+  report:
+    description: Make the sales report of a month.
+    params:
+      month: {pattern: "20[0-9]{2}-[01][0-9]"}
+    sandbox: {profile: sales-report, args: ["{month}"]}
+```
+
+- The answer is the command's, as an SSH command's, or, if gVisor can't run it, what gVisor says.
+  What brig itself says, such as why it couldn't make the sandbox, is in its log, with what the sandbox does, unless the profile has a `log` of its own.
+- It ends with the sandbox that called the action, or, but in the background, when that one stops waiting for it, or at the action's `timeout`.
+- `--action-sandboxes N` is how many run at once, 8 by default and 0 for none: with those that they start by actions of their own, whatever their profiles say in `action-sandboxes`.
+  A sandbox that three others started one after the other starts none.
+- What the caller may write to on the host, its mounts and those of the ones that started it, brig doesn't trust: it follows no link there to the profile's mounts, and refuses files of its own there, such as the profile's `log`, `rules` or `plugin`.
+  The profile may mount the same directories, and then what its sandbox reads there is the caller's to choose.
 
 ## For the sandbox
 
@@ -69,10 +92,10 @@ curl -sS http://brig.internal/actions/restart -d '{"host": "web1", "service": "n
 claude mcp add --transport http brig http://brig.internal/mcp
 ```
 
-A call answers with what came of it: `ok`, and an SSH command's `exit_status`, `stdout` and `stderr`, or an HTTP response's `status`, `content_type` and `body`, up to 1 MiB of each.
+A call answers with what came of it: `ok`, and a command's `exit_status`, `stdout` and `stderr`, or an HTTP response's `status`, `content_type` and `body`, up to 1 MiB of each.
 When brig can't do it, brig's log says why, not the answer.
 
-With `--children`, brig has actions of its own there, `sandbox-start`, `sandbox-status` and `sandbox-stop` (see [sandboxes](sandboxes.md#sandboxes-that-start-sandboxes)), which need no grant.
+With `--children`, or an action that starts sandboxes, brig has actions of its own there, `sandbox-start`, `sandbox-status` and `sandbox-stop` (see [sandboxes](sandboxes.md#sandboxes-that-start-sandboxes)), which need no grant.
 
 The `--allow-*` rules and `--default` allow every action, as declared.
 Rules as expressions and [deciders](deciders.md) may decide otherwise, on `op.action.name` and `op.action.args`.

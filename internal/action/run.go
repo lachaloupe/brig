@@ -27,13 +27,15 @@ type Runner struct {
 	HTTP http.RoundTripper
 	// Plugins sign them.
 	Plugins plugins.Set
+	// Sandbox runs a sandbox of a profile's until it ends, or starts it in the background.
+	Sandbox func(ctx context.Context, profile string, args []string, background bool) (*Result, error)
 }
 
 // Result is what came of an action.
 type Result struct {
 	// OK says that the command exited with 0, or that the response's status is 2xx.
 	OK bool `json:"ok"`
-	// ExitStatus, Stdout and Stderr are an SSH command's.
+	// ExitStatus, Stdout and Stderr are a command's.
 	ExitStatus *int   `json:"exit_status,omitempty"`
 	Stdout     string `json:"stdout,omitempty"`
 	Stderr     string `json:"stderr,omitempty"`
@@ -42,6 +44,8 @@ type Result struct {
 	ContentType string `json:"content_type,omitempty"`
 	Body        any    `json:"body,omitempty"`
 	BodyBase64  bool   `json:"body_base64,omitempty"`
+	// Sandbox is the ID of one in the background.
+	Sandbox string `json:"sandbox,omitempty"`
 	// Truncated says that brig kept only the first MiB of an output or a body.
 	Truncated bool `json:"truncated,omitempty"`
 
@@ -54,6 +58,9 @@ const maxOutput = 1 << 20
 func (r *Runner) run(ctx context.Context, c *call) (*Result, error) {
 	if c.ssh != nil {
 		return r.runSSH(ctx, c.ssh)
+	}
+	if sb := c.sandbox; sb != nil {
+		return r.Sandbox(ctx, sb.Profile, sb.Args, sb.Background)
 	}
 	return r.runHTTP(ctx, c.http)
 }

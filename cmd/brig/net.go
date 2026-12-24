@@ -78,6 +78,8 @@ type netConfig struct {
 	Actions action.Set
 	// Tools are brig's own actions.
 	Tools []action.Tool
+	// Sandbox starts the sandboxes of actions.
+	Sandbox func(ctx context.Context, profile string, args []string, background bool) (*action.Result, error)
 	// Granted says whether the sandbox sees an action, if not all.
 	Granted func(name string) bool
 	// Build is for a build's step, whose root filesystem keeps what is made in it to mount files on: it has the mounts that image.Build has a place for.
@@ -115,6 +117,7 @@ func (n netConfig) actions(proxied *proxy.SSH) gateway.Inspector {
 				DisableKeepAlives:   true,
 			},
 			Plugins: n.Plugins,
+			Sandbox: n.Sandbox,
 		},
 	}
 	return func(ctx context.Context, conn net.Conn, _ string, _ uint16) { proxy.ServeHandler(ctx, conn, server) }

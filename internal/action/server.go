@@ -146,12 +146,13 @@ func (s *Server) do(ctx context.Context, done func(), name string, args map[stri
 		}
 		return res, err == nil, err
 	}
-	r, err := s.call(ctx, name, args)
+	r, err := s.call(ctx, done, name, args)
 	return r, err == nil && r.OK, err
 }
 
 // call calls the action name with args, if the decider allows it.
-func (s *Server) call(ctx context.Context, name string, args map[string]any) (*Result, error) {
+// One that waits for a sandbox gives its place among those served back too.
+func (s *Server) call(ctx context.Context, done func(), name string, args map[string]any) (*Result, error) {
 	a, ok := s.Actions[name]
 	// One that the sandbox doesn't see says nothing of itself.
 	if !ok || !slices.Contains(s.names(), name) {
@@ -176,6 +177,9 @@ func (s *Server) call(ctx context.Context, name string, args map[string]any) (*R
 	log = log.With("decision", "allow")
 	log.Info("action")
 
+	if c.sandbox != nil {
+		done()
+	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
@@ -185,6 +189,9 @@ func (s *Server) call(ctx context.Context, name string, args map[string]any) (*R
 		result.Error = err.Error()
 		log.Info("action end", "error", err, "duration", time.Since(start).Round(time.Millisecond))
 		s.Decider.Done(op, result)
+		if _, refused := errors.AsType[*Refusal](err); refused {
+			return nil, err
+		}
 		// Not the error, which may have the server's address, or what a plugin says.
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%s: it took longer than %v", name, a.Timeout)

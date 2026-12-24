@@ -129,8 +129,9 @@ func contains(infos []fs.FileInfo, fi fs.FileInfo) bool {
 
 // Pin opens each of ms's sources, checks it against protected, and mounts it in dir, a new directory that no sandbox reaches; the mounts it returns name it there.
 // What it checked is thus what the sandbox gets, whatever becomes of the source's path; it doesn't get what is mounted in the source, which wasn't checked.
+// It refuses a source whose path goes through a link in one of untrusted, directories that sandboxes may write to.
 // workdir.Remove unmounts them.
-func Pin(dir string, ms []sandbox.Mount, protected []string) ([]sandbox.Mount, error) {
+func Pin(dir string, ms []sandbox.Mount, protected, untrusted []string) ([]sandbox.Mount, error) {
 	if len(ms) == 0 {
 		return nil, nil
 	}
@@ -147,7 +148,7 @@ func Pin(dir string, ms []sandbox.Mount, protected []string) ([]sandbox.Mount, e
 	var pinned []sandbox.Mount
 	for i, m := range ms {
 		target := filepath.Join(dir, strconv.Itoa(i))
-		if err := pin(m, target, protected); err != nil {
+		if err := pin(m, target, protected, untrusted); err != nil {
 			return nil, fmt.Errorf("mount %s: %w", m.Source, err)
 		}
 		m.Source = target
@@ -156,7 +157,11 @@ func Pin(dir string, ms []sandbox.Mount, protected []string) ([]sandbox.Mount, e
 	return pinned, nil
 }
 
-func pin(m sandbox.Mount, target string, protected []string) error {
+func pin(m sandbox.Mount, target string, protected, untrusted []string) error {
+	real, _, err := walk(m.Source, untrusted)
+	if err != nil {
+		return err
+	}
 	fd, err := unix.Open(m.Source, unix.O_PATH|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -174,7 +179,7 @@ func pin(m sandbox.Mount, target string, protected []string) error {
 		return err
 	}
 	// The path is still the file that is open, and so what Check checks.
-	if now, err := os.Lstat(path); err != nil || !os.SameFile(fi, now) {
+	if now, err := os.Lstat(path); path != real || err != nil || !os.SameFile(fi, now) {
 		return errors.New("it changed as brig opened it")
 	}
 	if err := Check(path, protected); err != nil {
@@ -204,4 +209,72 @@ func pin(m sandbox.Mount, target string, protected []string) error {
 	}
 	// gVisor holds the sandbox to it too.
 	return unix.MountSetattr(unix.AT_FDCWD, target, 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY})
+}
+
+// CheckOwn refuses paths, brig's own files, that go through one of untrusted, directories that sandboxes may write to: they could change them.
+func CheckOwn(paths, untrusted []string) error {
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		_, through, err := walk(path, untrusted)
+		if err != nil {
+			return err
+		}
+		if through {
+			return fmt.Errorf("%s: a sandbox may change it", path)
+		}
+	}
+	return nil
+}
+
+// walk is path with its links resolved, as far as it exists, and whether it goes through one of untrusted: it follows no link there.
+func walk(path string, untrusted []string) (real string, through bool, err error) {
+	if path, err = filepath.Abs(path); err != nil {
+		return "", false, err
+	}
+	var writable []fs.FileInfo
+	for _, dir := range untrusted {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			return "", false, err
+		}
+		writable = append(writable, fi)
+	}
+	real = "/"
+	links := 0
+	for names := strings.Split(path, "/"); len(names) > 0; {
+		name := names[0]
+		names = names[1:]
+		if name == "" || name == "." {
+			continue
+		}
+		next := filepath.Join(real, name)
+		fi, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) {
+			return filepath.Join(append([]string{next}, names...)...), through, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if fi.Mode()&fs.ModeSymlink == 0 {
+			real, through = next, through || contains(writable, fi)
+			continue
+		}
+		if through {
+			return "", false, fmt.Errorf("%s is a link that a sandbox may have made", next)
+		}
+		if links++; links > 40 {
+			return "", false, fmt.Errorf("%s: too many links", path)
+		}
+		to, err := os.Readlink(next)
+		if err != nil {
+			return "", false, err
+		}
+		if filepath.IsAbs(to) {
+			real = "/"
+		}
+		names = append(strings.Split(to, "/"), names...)
+	}
+	return real, through, nil
 }

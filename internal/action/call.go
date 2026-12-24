@@ -63,6 +63,8 @@ type call struct {
 	does string
 	ssh  *sshCall
 	http *httpCall
+	// sandbox has its arguments in it.
+	sandbox *Sandbox
 }
 
 type sshCall struct {
@@ -86,6 +88,16 @@ func (a *Action) call(args map[string]any) (*call, error) {
 	if a.SSH != nil {
 		return a.sshCall(args)
 	}
+	if sb := a.Sandbox; sb != nil {
+		words, err := a.words(sb.Args, args)
+		if err != nil {
+			return nil, err
+		}
+		return &call{
+			does:    strings.TrimSpace("brig run " + sb.Profile + " " + policy.QuoteCommand(words)),
+			sandbox: &Sandbox{Profile: sb.Profile, Args: words, Background: sb.Background},
+		}, nil
+	}
 	return a.httpCall(args)
 }
 
@@ -96,7 +108,7 @@ func (a *Action) sshCall(args map[string]any) (*call, error) {
 	if err != nil {
 		return nil, err
 	}
-	words, err := a.words(args)
+	words, err := a.words(s.Argv, args)
 	if err != nil {
 		return nil, err
 	}
@@ -110,8 +122,8 @@ func (a *Action) sshCall(args map[string]any) (*call, error) {
 	return &call{host: host, does: to + " " + does, ssh: &sshCall{user, host, port, command, expand(s.Stdin, args, same)}}, nil
 }
 
-// words are the words of a's argv: a word that is only an optional argument that isn't given is none.
-func (a *Action) words(args map[string]any) ([]string, error) {
+// words are templates with their arguments: a word that is only an optional argument that isn't given is none.
+func (a *Action) words(templates []string, args map[string]any) ([]string, error) {
 	words := []string{}
 	add := func(t, word string, names []string) error {
 		// It would be an option, that may do anything.
@@ -125,7 +137,7 @@ func (a *Action) words(args map[string]any) ([]string, error) {
 		words = append(words, word)
 		return nil
 	}
-	for _, t := range a.SSH.Argv {
+	for _, t := range templates {
 		if m := spreadRE.FindStringSubmatch(t); m != nil {
 			items, _ := args[m[1]].([]any)
 			for _, item := range items {

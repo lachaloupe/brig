@@ -205,3 +205,53 @@ func TestOutput(t *testing.T) {
 		t.Errorf("%d of %d", o.Len(), o.n)
 	}
 }
+
+func TestSandboxAction(t *testing.T) {
+	s, d, log := newServer(t, `
+actions:
+  report:
+    params: {month: {}, level: {optional: true, enum: [-v]}}
+    sandbox: {profile: sales, args: ["{month}", "{level}", "of {month}"]}
+  later:
+    sandbox: {profile: sales, background: true}
+`)
+	var ran []string
+	failure := error(nil)
+	s.Runner.Sandbox = func(_ context.Context, profile string, args []string, background bool) (*Result, error) {
+		// It gave its place back: a sandbox's own calls need one.
+		if len(s.places()) != 0 {
+			t.Error("it keeps its place among those served")
+		}
+		ran = append([]string{profile}, args...)
+		if background {
+			return &Result{OK: true, Sandbox: "brig-1"}, nil
+		}
+		return &Result{Stdout: "out"}, failure
+	}
+	if code, body := send(s, "POST", "/actions/report", `{"month": "--; x", "level": "-v"}`); code != 400 {
+		t.Errorf("an option: %d %s", code, body)
+	}
+	if code, body := send(s, "POST", "/actions/report", `{"month": "May 1", "level": "-v"}`); code != 200 || !strings.Contains(body, `"stdout": "out"`) {
+		t.Errorf("%d %s", code, body)
+	}
+	if strings.Join(ran, "|") != "sales|May 1|-v|of May 1" {
+		t.Errorf("ran %q", ran)
+	}
+	if !strings.Contains(log.String(), `does="brig run sales 'May 1' -v 'of May 1'"`) {
+		t.Error(log)
+	}
+	if code, body := send(s, "POST", "/actions/later", ``); code != 200 || !strings.Contains(body, `"sandbox": "brig-1"`) {
+		t.Errorf("%d %s", code, body)
+	}
+	failure = &Refusal{http.StatusTooManyRequests, "too many"}
+	if code, body := send(s, "POST", "/actions/report", `{"month": "May"}`); code != 429 || !strings.Contains(body, "too many") {
+		t.Errorf("%d %s", code, body)
+	}
+	failure = errors.New("at /run/brig")
+	if code, body := send(s, "POST", "/actions/report", `{"month": "May"}`); code != 502 || strings.Contains(body, "/run/brig") {
+		t.Errorf("%d %s", code, body)
+	}
+	if len(d.done) != 4 {
+		t.Errorf("told of %d", len(d.done))
+	}
+}
