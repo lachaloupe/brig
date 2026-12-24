@@ -84,6 +84,7 @@ e2e: $(RUNS)
 e2e-build:
 	rm -rf cov/e2e && mkdir -p cov/e2e
 	$(GO) go build $(COVER) -o bin/cover/ ./cmd/... ./examples/...
+	$(GO) go test -c $(COVER) -o bin/cover/ ./internal/image
 
 run/e2e/docker.sh: e2e-alpine
 
@@ -92,8 +93,9 @@ e2e-alpine:
 
 $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
-		$(foreach b,brig brig-aws brig-git once,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
+		$(foreach b,brig brig-aws brig-git once image.test,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
 		$(if $(filter e2e/docker.sh,$*),-v /var/run/docker.sock:/var/run/docker.sock) \
+		$(if $(filter e2e/image.sh,$*),-v /root/.local/share/brig) \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
 		$(IMAGE) timeout -s KILL 300 /$*
 

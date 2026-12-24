@@ -15,6 +15,7 @@ import (
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/action"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/image"
 	"github.com/lachaloupe/brig/internal/mount"
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
@@ -38,9 +39,11 @@ type RunArgs struct {
 	// Variables set in the sandbox's environment: NAME=VALUE.
 	Env []string
 
-	// Directory mounted as the sandbox's root filesystem, read-only under an in-memory layer.
+	// Image the sandbox runs on, such as alpine:3, with its environment: brig pulls it from its registry if it doesn't have it.
+	Image string
+
+	// Directory mounted as the sandbox's root filesystem, read-only under an in-memory layer, instead of --image: /var/lib/brig/rootfs by default.
 	//cli:path=dir
-	//cli:default=/var/lib/brig/rootfs
 	Rootfs string
 
 	// gVisor's runsc.
@@ -254,11 +257,17 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := mount.Check(args.Rootfs, protected); err != nil {
-		return fmt.Errorf("root filesystem: %w", err)
+	rootfs := args.Rootfs
+	if args.Image == "" {
+		rootfs = cmp.Or(rootfs, defaultRootfs)
+		if err := mount.Check(rootfs, protected); err != nil {
+			return fmt.Errorf("root filesystem: %w", err)
+		}
+		// Nor may the sandbox write its root filesystem, which is the next one's too.
+		protected = append(protected, rootfs)
+	} else if rootfs != "" {
+		return errors.New("--image and --rootfs are both the sandbox's root filesystem")
 	}
-	// Nor may the sandbox write its root filesystem, which is the next one's too.
-	protected = append(protected, args.Rootfs)
 
 	id := sandbox.NewID()
 	log, closeLog, err := openLog(ctx, args)
@@ -271,6 +280,14 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		log.Warn("no SSH credentials", "error", noSSH)
 	}
 
+	// Before the working files: brig unmounts the image's layers before it lets another remove them.
+	var images *image.Store
+	if args.Image != "" {
+		if images, err = openImages(false); err != nil {
+			return err
+		}
+		defer images.Close()
+	}
 	work, err := workdir.New()
 	if err != nil {
 		return err
@@ -290,6 +307,23 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		return err
 	}
 	env := environ(tty != nil)
+	if args.Image == "" {
+		if rootfs, err = image.MountDir(filepath.Join(work.Path, "image"), rootfs); err != nil {
+			return err
+		}
+	} else {
+		img, err := images.Get(ctx, args.Image, cli.Stderr(ctx))
+		if err != nil {
+			return err
+		}
+		if rootfs, err = images.Mount(filepath.Join(work.Path, "image"), img); err != nil {
+			return err
+		}
+		if env, err = setEnv(env, img.Env); err != nil {
+			return fmt.Errorf("image %s: %w", args.Image, err)
+		}
+		log = log.With("image", img.Name, "digest", img.Digest)
+	}
 	if args.Net == NetTAP {
 		env = append(env, trustEnv()...)
 	}
@@ -310,7 +344,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	c := sandbox.Config{
 		Runsc:    args.Runsc,
 		Work:     work.Path,
-		Rootfs:   args.Rootfs,
+		Rootfs:   rootfs,
 		Args:     args.Command,
 		Env:      env,
 		Dir:      args.Dir,
@@ -338,6 +372,9 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
 	return err
 }
+
+// defaultRootfs is the root filesystem of a sandbox without an image.
+const defaultRootfs = "/var/lib/brig/rootfs"
 
 // deciderTimeout is how long brig waits for a decision: long enough for a decider that asks someone.
 const deciderTimeout = 5 * time.Minute
@@ -375,7 +412,30 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants}
+	images, err := image.DefaultDir()
+	if err != nil {
+		return nil, err
+	}
+	// brig runs the credential helpers it names.
+	docker := os.Getenv("DOCKER_CONFIG")
+	if docker == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		docker = filepath.Join(home, ".docker")
+	}
+	// Podman's, which it uses without Docker's.
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	podman := []string{filepath.Join(config, "containers"), os.Getenv("REGISTRY_AUTH_FILE")}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		podman = append(podman, filepath.Join(dir, "containers"))
+	}
+	paths := []string{workdir.Base, images, docker, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants}
+	paths = append(paths, podman...)
 	for _, spec := range args.Plugin {
 		path, _, _ := plugins.SplitSpec(spec)
 		paths = append(paths, path)

@@ -18,6 +18,7 @@ has 'a note' 'read-only: read' in_sandbox cat /docs/note
 has 'a note' 'a file, at its own path' in_sandbox cat /srv/docs/note
 refused 'Read-only' 'read-only: write' in_sandbox sh -c 'echo x >/docs/note'
 refused 'No such file' 'not what is mounted in it' in_sandbox cat /docs/sub/file
+ok 'no mount point in the root filesystem' sh -c '! ls -d /var/lib/brig/rootfs/work'
 ok 'nothing left mounted' sh -c '! grep /run/brig /proc/mounts'
 
 has 'GREETING=hello there' 'a variable' brig run --env 'GREETING=hello there' env

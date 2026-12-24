@@ -44,94 +44,98 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[3]; p.Value != nil {
-						s.Rootfs = p.Value.(string)
+						s.Image = p.Value.(string)
 					}
 
 					if p := cmd.Args[4]; p.Value != nil {
-						s.Runsc = p.Value.(string)
+						s.Rootfs = p.Value.(string)
 					}
 
 					if p := cmd.Args[5]; p.Value != nil {
-						s.Dir = p.Value.(string)
+						s.Runsc = p.Value.(string)
 					}
 
 					if p := cmd.Args[6]; p.Value != nil {
-						s.Net = p.Value.(Net)
+						s.Dir = p.Value.(string)
 					}
 
 					if p := cmd.Args[7]; p.Value != nil {
-						s.Default = p.Value.(Default)
+						s.Net = p.Value.(Net)
 					}
 
 					if p := cmd.Args[8]; p.Value != nil {
-						s.AllowTCP = p.Value.([]string)
+						s.Default = p.Value.(Default)
 					}
 
 					if p := cmd.Args[9]; p.Value != nil {
-						s.AllowHTTP = p.Value.([]string)
+						s.AllowTCP = p.Value.([]string)
 					}
 
 					if p := cmd.Args[10]; p.Value != nil {
-						s.AllowSSH = p.Value.([]string)
+						s.AllowHTTP = p.Value.([]string)
 					}
 
 					if p := cmd.Args[11]; p.Value != nil {
-						s.Decider = p.Value.(string)
+						s.AllowSSH = p.Value.([]string)
 					}
 
 					if p := cmd.Args[12]; p.Value != nil {
-						s.Rules = p.Value.(string)
+						s.Decider = p.Value.(string)
 					}
 
 					if p := cmd.Args[13]; p.Value != nil {
-						s.Socket = p.Value.([]string)
+						s.Rules = p.Value.(string)
 					}
 
 					if p := cmd.Args[14]; p.Value != nil {
-						s.Header = p.Value.([]string)
+						s.Socket = p.Value.([]string)
 					}
 
 					if p := cmd.Args[15]; p.Value != nil {
-						s.Oauth = p.Value.([]string)
+						s.Header = p.Value.([]string)
 					}
 
 					if p := cmd.Args[16]; p.Value != nil {
-						s.Vault = p.Value.(string)
+						s.Oauth = p.Value.([]string)
 					}
 
 					if p := cmd.Args[17]; p.Value != nil {
-						s.Actions = p.Value.([]string)
+						s.Vault = p.Value.(string)
 					}
 
 					if p := cmd.Args[18]; p.Value != nil {
-						s.Grants = p.Value.(string)
+						s.Actions = p.Value.([]string)
 					}
 
 					if p := cmd.Args[19]; p.Value != nil {
-						s.Plugin = p.Value.([]string)
+						s.Grants = p.Value.(string)
 					}
 
 					if p := cmd.Args[20]; p.Value != nil {
-						s.SSHKey = p.Value.([]string)
+						s.Plugin = p.Value.([]string)
 					}
 
 					if p := cmd.Args[21]; p.Value != nil {
-						s.SSHAgent = p.Value.(string)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[22]; p.Value != nil {
-						s.SSHKnownHosts = p.Value.([]string)
+						s.SSHAgent = p.Value.(string)
 					}
 
 					if p := cmd.Args[23]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.SSHKnownHosts = p.Value.([]string)
 					}
 
 					if p := cmd.Args[24]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.Log = p.Value.(string)
 					}
 
 					if p := cmd.Args[25]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[26]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -165,12 +169,14 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Help: "Variables set in the sandbox's environment: NAME=VALUE.",
 					},
 					{
+						Name: "image",
+						Type: "string",
+						Help: "Image the sandbox runs on, such as alpine:3, with its environment: brig pulls it from its registry if it doesn't have it.",
+					},
+					{
 						Name: "rootfs",
 						Type: "string",
-						Help: "Directory mounted as the sandbox's root filesystem, read-only under an in-memory layer.",
-						Defaults: []string{
-							"/var/lib/brig/rootfs",
-						},
+						Help: "Directory mounted as the sandbox's root filesystem, read-only under an in-memory layer, instead of --image: /var/lib/brig/rootfs by default.",
 						Labels: map[string][]string{
 							"path": {
 								"dir",
@@ -376,6 +382,104 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 							},
 						},
 						Validate: cli.PathValidate,
+					},
+				},
+			},
+			{
+				Name: "image",
+				Path: "/image",
+				Help: "Manages the images that sandboxes run on.",
+				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+
+					ctx = context.WithValue(ctx, cli.Parent{}, "/image")
+					return ctx, nil
+				},
+				Commands: []*cli.Command{
+					{
+						Name: "pull",
+						Path: "/image/pull",
+						Help: "Pulls an image from its registry, again if brig has it already, for the next sandboxes.",
+						Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+							s := ImagePullArgs{}
+
+							if p := cmd.Args[0]; p.Value != nil {
+								s.Image = p.Value.(string)
+							}
+
+							if err := (RunImagePull)(ctx, s); err != nil {
+								return ctx, err
+							}
+
+							ctx = context.WithValue(ctx, cli.Parent{}, "/image/pull")
+							ctx = context.WithValue(ctx, cli.Args("/image/pull"), s)
+							return ctx, nil
+						},
+						Args: []*cli.Arg{
+							{
+								Name:       "image",
+								Type:       "string",
+								Help:       "The image's reference, such as alpine:3 or node:22-slim@sha256:HEX.",
+								Required:   true,
+								Positional: 1,
+							},
+						},
+					},
+					{
+						Name: "list",
+						Path: "/image/list",
+						Help: "Lists the images brig has.",
+						Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+
+							if err := (RunImageList)(ctx); err != nil {
+								return ctx, err
+							}
+
+							ctx = context.WithValue(ctx, cli.Parent{}, "/image/list")
+							return ctx, nil
+						},
+					},
+					{
+						Name: "remove",
+						Path: "/image/remove",
+						Help: "RunImageRemove has brig forget an image, whose layers brig image prune then removes.",
+						Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+							s := ImageRemoveArgs{}
+
+							if p := cmd.Args[0]; p.Value != nil {
+								s.Image = p.Value.(string)
+							}
+
+							if err := (RunImageRemove)(ctx, s); err != nil {
+								return ctx, err
+							}
+
+							ctx = context.WithValue(ctx, cli.Parent{}, "/image/remove")
+							ctx = context.WithValue(ctx, cli.Args("/image/remove"), s)
+							return ctx, nil
+						},
+						Args: []*cli.Arg{
+							{
+								Name:       "image",
+								Type:       "string",
+								Help:       "The image's reference.",
+								Required:   true,
+								Positional: 1,
+							},
+						},
+					},
+					{
+						Name: "prune",
+						Path: "/image/prune",
+						Help: "Removes the layers no image has, when no sandbox runs on an image.",
+						Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+
+							if err := (RunImagePrune)(ctx); err != nil {
+								return ctx, err
+							}
+
+							ctx = context.WithValue(ctx, cli.Parent{}, "/image/prune")
+							return ctx, nil
+						},
 					},
 				},
 			},
