@@ -26,6 +26,7 @@ import (
 	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
+	"github.com/lachaloupe/brig/internal/vault"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -45,6 +46,8 @@ type HTTP struct {
 	Sockets gateway.Sockets
 	// Plugins tell the decider what the requests are, and sign the allowed ones.
 	Plugins plugins.Set
+	// Vault, if there is one, keeps OAuth tokens out of the sandbox.
+	Vault *vault.Vault
 	// ReadJSON has brig read the requests' bodies, as JSON, for the decider.
 	ReadJSON bool
 
@@ -120,7 +123,7 @@ func (h *handler) serve(ctx context.Context, conn net.Conn) {
 	public, local := h.transport(false), h.transport(true)
 	defer public.CloseIdleConnections()
 	defer local.CloseIdleConnections()
-	h.public, h.local = h.reverse(signing{public}), h.reverse(signing{local})
+	h.public, h.local = h.reverse(signing{h.vault(public)}), h.reverse(signing{h.vault(local)})
 
 	l := newOneConn(conn)
 	srv := &http.Server{
@@ -160,6 +163,13 @@ func (h *handler) transport(local bool) *http.Transport {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
+}
+
+func (h *handler) vault(t *http.Transport) http.RoundTripper {
+	if h.Vault == nil {
+		return t
+	}
+	return h.Vault.Transport(t)
 }
 
 func (h *handler) reverse(t http.RoundTripper) *httputil.ReverseProxy {

@@ -113,6 +113,29 @@ The header goes over HTTPS only, or, for `http://HOST`, over plain HTTP too, and
 A server that repeats a request's headers in its response gives the sandbox the credential.
 Other credentials take a [plugin](plugins.md).
 
+## OAuth tokens
+
+`--oauth 'URL HOST...'`, once or more, keeps the tokens of an OAuth token endpoint out of the sandbox: it logs in as it would, but gets stand-ins of them.
+
+```sh
+brig run --oauth 'https://platform.claude.com/v1/oauth/token api.anthropic.com' --vault ~/.local/state/brig/claude.json claude
+```
+
+- brig takes the tokens out of the endpoint's responses, the fields whose names end in `token`, and refuses a response it can't read.
+  It also refuses requests to other spellings of the endpoint's path, and to paths under it.
+- It puts an access token back in `Authorization`, in requests to the endpoint's server, and over HTTPS, on port 443, to the hosts named after it; and a refresh token in requests to the endpoint only.
+  Elsewhere a stand-in is worth nothing.
+  With an endpoint in `http`, whoever is on the way to its server may read the tokens.
+- `--vault FILE` keeps the tokens for the next sandboxes, which may share it at once.
+  They aren't encrypted: only the file's owner may read it.
+  It has the last 16 logins of each endpoint.
+
+What it doesn't keep from the sandbox:
+
+- the login itself: the code that the sandbox exchanges for tokens, which it could send to someone who exchanges it first; hold its network to its rules, or log in before you trust it with anything from outside;
+- ID tokens (`id_token`), which clients read, and secrets in fields of other names;
+- the tokens, if the endpoint has another name, address or path that the rules allow, or a host of the tokens repeats a request's headers in its response.
+
 ## Certificates
 
 Every sandbox has its own CAs, for HTTPS and for SSH, made when it starts, whose keys exist only in brig's memory.

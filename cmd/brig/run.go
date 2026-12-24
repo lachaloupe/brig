@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/sandbox"
+	"github.com/lachaloupe/brig/internal/vault"
 	"github.com/lachaloupe/brig/internal/workdir"
 	"github.com/lachaloupe/cli"
 	"golang.org/x/term"
@@ -86,6 +88,12 @@ type RunArgs struct {
 
 	// Headers brig sets on the requests to a host, instead of the sandbox's, which never sees them: 'HOST NAME: VALUE', where HOST is a name or *.name, for HTTPS only, or http://HOST for plain HTTP too, and VALUE may have variables of brig's environment, such as 'api.github.com Authorization: Bearer $GITHUB_TOKEN'.
 	Header []string
+
+	// OAuth token endpoints whose tokens brig keeps from the sandbox, which gets stand-ins: 'URL HOST...', where URL is the endpoint's, and HOST a name or *.name that the access tokens go to over HTTPS, besides the endpoint's own.
+	Oauth []string
+
+	// File that keeps the tokens of --oauth for the next sandboxes, by default only as long as this one.
+	Vault string
 
 	// Plugins, that say what the requests are, for the decider, and sign the allowed ones with credentials of their own: PATH, or PATH@sha256:HEX for an executable of that digest only.
 	Plugin []string
@@ -184,6 +192,17 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		}
 		n.Plugins = append(n.Plugins, hs)
 	}
+	var endpoints []vault.Endpoint
+	for _, a := range args.Oauth {
+		e, err := vault.ParseEndpoint(a)
+		if err != nil {
+			return err
+		}
+		endpoints = append(endpoints, e)
+	}
+	if args.Vault != "" && len(endpoints) == 0 {
+		return errors.New("--vault is for the tokens of --oauth")
+	}
 	// A decider may have brig inspect SSH, or not.
 	var noSSH error
 	if args.Net == NetTAP && (usesSSH || args.Decider != "") {
@@ -233,6 +252,11 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		}
 	}()
 
+	if len(endpoints) > 0 {
+		if n.Vault, err = vault.New(cmp.Or(args.Vault, filepath.Join(work.Path, "vault.json")), endpoints, log); err != nil {
+			return err
+		}
+	}
 	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, protected); err != nil {
 		return err
 	}
@@ -279,7 +303,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "sockets", args.Socket, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -322,7 +346,7 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider}
+	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault}
 	for _, spec := range args.Plugin {
 		path, _, _ := plugins.SplitSpec(spec)
 		paths = append(paths, path)

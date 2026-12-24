@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/proxy"
 	"github.com/lachaloupe/brig/internal/sandbox"
+	"github.com/lachaloupe/brig/internal/vault"
 )
 
 // Net is what the sandbox's network leads to.
@@ -67,8 +69,17 @@ type netConfig struct {
 	SSH     sshCredentials
 	Plugins plugins.Set
 	Sockets gateway.Sockets
+	Vault   *vault.Vault
 	// ReadJSON has brig read the HTTP requests' bodies for the decider.
 	ReadJSON bool
+}
+
+// pass connects to address, for a connection that passes uninspected.
+func (n netConfig) pass(ctx context.Context, network, address string) (net.Conn, error) {
+	if n.Vault != nil && n.Vault.Has(address) {
+		return nil, errors.New("the sandbox would get the tokens of --oauth: have brig inspect this connection")
+	}
+	return n.Sockets.Dial(ctx, network, address)
 }
 
 // network gives c's sandbox a network, whose gateway lets through what n's decider allows.
@@ -86,7 +97,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(certs, trust(ca), 0o644); err != nil {
 		return nil, err
 	}
-	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Sockets: n.Sockets, Plugins: n.Plugins, ReadJSON: n.ReadJSON}
+	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Sockets: n.Sockets, Plugins: n.Plugins, Vault: n.Vault, ReadJSON: n.ReadJSON}
 
 	sshCA, err := proxy.NewSSHCA()
 	if err != nil {
@@ -106,7 +117,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	g, err := gateway.New(link, gateway.Config{
 		Decider: n.Decider,
 		Log:     n.Log,
-		Dial:    n.Sockets.Dial,
+		Dial:    n.pass,
 		Resolve: n.Sockets.Resolve,
 		Inspect: map[string]gateway.Inspector{
 			decide.InspectHTTP: func(ctx context.Context, conn net.Conn, host string, port uint16) {

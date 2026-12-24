@@ -92,30 +92,38 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[15]; p.Value != nil {
-						s.Plugin = p.Value.([]string)
+						s.Oauth = p.Value.([]string)
 					}
 
 					if p := cmd.Args[16]; p.Value != nil {
-						s.SSHKey = p.Value.([]string)
+						s.Vault = p.Value.(string)
 					}
 
 					if p := cmd.Args[17]; p.Value != nil {
-						s.SSHAgent = p.Value.(string)
+						s.Plugin = p.Value.([]string)
 					}
 
 					if p := cmd.Args[18]; p.Value != nil {
-						s.SSHKnownHosts = p.Value.([]string)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[19]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.SSHAgent = p.Value.(string)
 					}
 
 					if p := cmd.Args[20]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.SSHKnownHosts = p.Value.([]string)
 					}
 
 					if p := cmd.Args[21]; p.Value != nil {
+						s.Log = p.Value.(string)
+					}
+
+					if p := cmd.Args[22]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[23]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -261,6 +269,16 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Name: "header",
 						Type: "[]string",
 						Help: "Headers brig sets on the requests to a host, instead of the sandbox's, which never sees them: 'HOST NAME: VALUE', where HOST is a name or *.name, for HTTPS only, or http://HOST for plain HTTP too, and VALUE may have variables of brig's environment, such as 'api.github.com Authorization: Bearer $GITHUB_TOKEN'.",
+					},
+					{
+						Name: "oauth",
+						Type: "[]string",
+						Help: "OAuth token endpoints whose tokens brig keeps from the sandbox, which gets stand-ins: 'URL HOST...', where URL is the endpoint's, and HOST a name or *.name that the access tokens go to over HTTPS, besides the endpoint's own.",
+					},
+					{
+						Name: "vault",
+						Type: "string",
+						Help: "File that keeps the tokens of --oauth for the next sandboxes, by default only as long as this one.",
 					},
 					{
 						Name: "plugin",
