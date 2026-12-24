@@ -29,6 +29,10 @@ var CLI = cli.Command{
 			{Name: "remove", Handler: RunImageRemove},
 			{Name: "prune", Handler: RunImagePrune},
 		}},
+		{Name: "profile", Help: "Shows the profiles, brig run's flags and commands by name.", Commands: []*cli.Command{
+			{Name: "list", Handler: RunProfileList},
+			{Name: "show", Handler: RunProfileShow},
+		}},
 		{Name: "version", Handler: RunVersion},
 	},
 }
@@ -37,6 +41,10 @@ func main() {
 	// A write to a stdout or stderr that is a pipe its reader closed, such as brig run ... | head, fails rather than kills brig, which then cleans up after its sandbox.
 	// A handler, not SIGPIPE ignored, which runsc would inherit.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	rerun = func(ctx context.Context, argv []string) error {
+		_, err := CLI.Run(ctx, argv)
+		return err
+	}
 	CLI.Main()
 }
 

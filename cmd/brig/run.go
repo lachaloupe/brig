@@ -27,7 +27,7 @@ import (
 )
 
 type RunArgs struct {
-	// Command to run in the sandbox, and its arguments: the flags after it are its own.
+	// Command to run in the sandbox, and its arguments, or the name of a profile, whose flags and command it stands for, and more arguments: the flags after it are its own.
 	//cli:rest
 	//cli:default=/bin/sh
 	Command []string
@@ -138,6 +138,9 @@ type RunArgs struct {
 
 // RunRun runs a command in a new sandbox and exits with its exit status.
 func RunRun(ctx context.Context, args RunArgs) error {
+	if ran, err := runProfile(ctx, args.Command); ran || err != nil {
+		return err
+	}
 	err := run(ctx, args)
 	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok {
 		// The command's own failure, which it reported itself.
@@ -277,7 +280,11 @@ func run(ctx context.Context, args RunArgs) (err error) {
 			return err
 		}
 	}
-	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, protected); err != nil {
+	states, err := otherStates(profileName(ctx))
+	if err != nil {
+		return err
+	}
+	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, append(protected, states...)); err != nil {
 		return err
 	}
 	env := environ(tty != nil)
@@ -341,7 +348,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "grants", args.Grants, "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
+	log.Info("sandbox start", "profile", profileName(ctx), "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "grants", args.Grants, "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)

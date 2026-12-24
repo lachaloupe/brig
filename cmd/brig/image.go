@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"text/tabwriter"
 	"time"
 
@@ -16,6 +17,11 @@ func openImages(exclusive bool) (*image.Store, error) {
 		return nil, err
 	}
 	return image.Open(dir, exclusive)
+}
+
+// newTable aligns lines whose columns end with tabs.
+func newTable(w io.Writer) *tabwriter.Writer {
+	return tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 }
 
 type ImagePullArgs struct {
@@ -51,7 +57,7 @@ func RunImageList(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w := tabwriter.NewWriter(cli.Stdout(ctx), 0, 4, 2, ' ', 0)
+	w := newTable(cli.Stdout(ctx))
 	fmt.Fprintln(w, "NAME\tDIGEST\tLAYERS\tCREATED")
 	for _, img := range images {
 		fmt.Fprintf(w, "%s\t%.19s\t%d\t%s\n", img.Name, img.Digest, len(img.Layers), img.Created.Local().Format(time.DateTime))

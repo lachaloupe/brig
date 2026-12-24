@@ -151,7 +151,7 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					{
 						Name: "command",
 						Type: "[]string",
-						Help: "Command to run in the sandbox, and its arguments: the flags after it are its own.",
+						Help: "Command to run in the sandbox, and its arguments, or the name of a profile, whose flags and command it stands for, and more arguments: the flags after it are its own.",
 						Defaults: []string{
 							"/bin/sh",
 						},
@@ -677,6 +677,61 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 
 							ctx = context.WithValue(ctx, cli.Parent{}, "/image/prune")
 							return ctx, nil
+						},
+					},
+				},
+			},
+			{
+				Name: "profile",
+				Path: "/profile",
+				Help: "Shows the profiles, brig run's flags and commands by name.",
+				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+
+					ctx = context.WithValue(ctx, cli.Parent{}, "/profile")
+					return ctx, nil
+				},
+				Commands: []*cli.Command{
+					{
+						Name: "list",
+						Path: "/profile/list",
+						Help: "Lists the profiles.",
+						Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+
+							if err := (RunProfileList)(ctx); err != nil {
+								return ctx, err
+							}
+
+							ctx = context.WithValue(ctx, cli.Parent{}, "/profile/list")
+							return ctx, nil
+						},
+					},
+					{
+						Name: "show",
+						Path: "/profile/show",
+						Help: "Shows the brig run that a profile stands for, in this directory.",
+						Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+							s := ProfileShowArgs{}
+
+							if p := cmd.Args[0]; p.Value != nil {
+								s.Name = p.Value.(string)
+							}
+
+							if err := (RunProfileShow)(ctx, s); err != nil {
+								return ctx, err
+							}
+
+							ctx = context.WithValue(ctx, cli.Parent{}, "/profile/show")
+							ctx = context.WithValue(ctx, cli.Args("/profile/show"), s)
+							return ctx, nil
+						},
+						Args: []*cli.Arg{
+							{
+								Name:       "name",
+								Type:       "string",
+								Help:       "Name of the profile.",
+								Required:   true,
+								Positional: 1,
+							},
 						},
 					},
 				},
