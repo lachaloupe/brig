@@ -1,6 +1,6 @@
 # Nothing is installed on this host: Go runs in a golang container, and brig runs in the brig image, a privileged container that stands in for the machine brig will run on.
 #
-#   make build     build bin/brig, and the examples
+#   make build     build brig, its plugins and the examples, in bin/
 #   make generate  regenerate the *.cli.go files (cligen)
 #   make lint      check the commit messages, the shell scripts, the generated files and the Go code
 #   make test      the unit tests, with the race detector
@@ -87,7 +87,7 @@ e2e-build:
 
 $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
-		-v $(CURDIR)/bin/cover/brig:/usr/local/bin/brig:ro -v $(CURDIR)/bin/cover/once:/usr/local/bin/once:ro -v $(CURDIR)/e2e:/e2e:ro \
+		$(foreach b,brig brig-aws once,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
 		$(IMAGE) timeout -s KILL 300 /$*
 

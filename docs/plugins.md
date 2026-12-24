@@ -20,3 +20,25 @@ func main() { plugin.Main(handler{}) }
 ```
 
 Plugins see the requests that brig inspects, as it does by default on ports 443 and 80.
+
+## AWS
+
+`brig-aws` signs the sandbox's requests to AWS again (SigV4), over HTTPS, with the credentials in its environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`.
+It says the `service`, `region` and `action` of each, and for S3 the `resource`, and the source of a copy in `data.copy_source`:
+
+```yaml
+rules:
+  - name: S3
+    when: op.kind in ["dns", "tcp"] && op.host == "reports.s3.eu-west-1.amazonaws.com" && op.port in [0, 443]
+  - name: read the reports
+    when: op.kind == "http" && op.host == "reports.s3.eu-west-1.amazonaws.com"
+    allow: op.api.signer == "aws" && op.api.action in ["GetObject", "ListObjectsV2"]
+```
+
+- The action comes from `X-Amz-Target` (as for DynamoDB), `Action` (as for STS and EC2), the path of RPCv2 CBOR services, and what S3's requests are.
+  It is empty where the plugin can't tell, as for the services whose method and path say it, such as Lambda: list the actions to allow, rather than those to refuse.
+- It signs only for the services' own endpoints, not for what their customers run under `amazonaws.com`, such as an API Gateway, a load balancer or an OpenSearch cluster.
+- It refuses a request that says in two ways what it is, that is signed in its URL, in another way than SigV4, or whose body is signed in chunks.
+- It leaves a request that isn't signed as it is, such as one for a public object, with an empty `op.api.signer`: it may go to anyone's bucket.
+- Some actions give the sandbox credentials that work outside it, such as STS's `AssumeRole` and `GetSessionToken`.
+  What the credentials may do is the last word: give brig those of a role with only what the sandbox needs.
