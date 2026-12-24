@@ -45,8 +45,13 @@ func (s *Store) Pull(ctx context.Context, ref string, progress io.Writer) (*Imag
 	return s.pull(ctx, r, progress)
 }
 
-// Remove has the store forget the image ref, whose layers Prune then removes.
+// Remove has the store forget the image ref, one brig built before one it pulled, whose layers Prune then removes.
 func (s *Store) Remove(ref string) error {
+	if IsName(ref) {
+		if err := os.Remove(s.buildPath(ref)); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	r, err := parseRef(ref)
 	if err != nil {
 		return err
@@ -128,7 +133,8 @@ func (s *Store) pullImage(ctx context.Context, r name.Reference, progress io.Wri
 	if len(layers) == 0 {
 		return nil, errors.New("it has no layers")
 	}
-	img := &Image{Name: r.Name(), Digest: digest.String(), Env: config.Config.Env, Created: time.Now().UTC()}
+	img := &Image{Name: r.Name(), Digest: digest.String(), Env: config.Config.Env, Created: time.Now().UTC(),
+		WorkingDir: config.Config.WorkingDir, User: config.Config.User, Shell: config.Config.Shell}
 	for i, l := range layers {
 		diffID, err := l.DiffID()
 		if err != nil {
@@ -165,7 +171,7 @@ func extractLayer(l v1.Layer, diffID v1.Hash, dir string) error {
 	defer root.Close()
 	h := sha256.New()
 	r := io.TeeReader(content, h)
-	if err := untar(r, root); err != nil {
+	if err := untar(r, root, nil); err != nil {
 		return err
 	}
 	// What follows the archive's end counts too.

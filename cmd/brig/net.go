@@ -14,6 +14,7 @@ import (
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/action"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/image"
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/proxy"
@@ -37,11 +38,11 @@ func (Net) Strings() []string { return []string{string(NetNone), string(NetTAP)}
 // trustPath is where the sandbox finds the certificates it trusts: its own CA's, then the host's.
 const trustPath = "/etc/ssl/certs/ca-certificates.crt"
 
-// trustEnv points the tools that keep certificates of their own at trustPath.
-func trustEnv() []string {
+// trustEnv points the tools that keep certificates of their own at path.
+func trustEnv(path string) []string {
 	var env []string
 	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT"} {
-		env = append(env, name+"="+trustPath)
+		env = append(env, name+"="+path)
 	}
 	return env
 }
@@ -77,6 +78,8 @@ type netConfig struct {
 	Actions action.Set
 	// Granted says whether the sandbox sees an action, if not all.
 	Granted func(name string) bool
+	// Build is for a build's step, whose root filesystem keeps what is made in it to mount files on: it has the mounts that image.Build has a place for.
+	Build bool
 	// ReadJSON has brig read the HTTP requests' bodies for the decider.
 	ReadJSON bool
 }
@@ -135,11 +138,20 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	knownHosts := filepath.Join(c.Work, "ssh_known_hosts")
-	if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
-		return nil, err
-	}
 	proxied := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: n.Sockets.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys, Plugins: n.Plugins}
+
+	trustAt := trustPath
+	mounts := []sandbox.Mount{{Source: resolv, Target: "/etc/resolv.conf", ReadOnly: true}}
+	if n.Build {
+		trustAt = image.BuildTrustPath
+	} else {
+		knownHosts := filepath.Join(c.Work, "ssh_known_hosts")
+		if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, sandbox.Mount{Source: knownHosts, Target: knownHostsPath, ReadOnly: true})
+	}
+	mounts = append(mounts, sandbox.Mount{Source: certs, Target: trustAt, ReadOnly: true})
 
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)
@@ -170,10 +182,6 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 		return nil, err
 	}
 	c.NetNS = netns
-	c.Mounts = append(c.Mounts,
-		sandbox.Mount{Source: resolv, Target: "/etc/resolv.conf", ReadOnly: true},
-		sandbox.Mount{Source: certs, Target: trustPath, ReadOnly: true},
-		sandbox.Mount{Source: knownHosts, Target: knownHostsPath, ReadOnly: true},
-	)
+	c.Mounts = append(c.Mounts, mounts...)
 	return func() { g.Close(); closeTAP() }, nil
 }

@@ -13,11 +13,8 @@ import (
 	"github.com/lachaloupe/brig/internal/workdir"
 )
 
-// TestMount wants root, and a store that isn't on an overlayfs: e2e/image.sh runs it.
 func TestMount(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("not root")
-	}
+	wantRoot(t)
 	// A colon and a comma would end a path in overlayfs's options.
 	s := openStore(t, filepath.Join(t.TempDir(), "a:b,c"))
 	img := &Image{Name: "test"}
@@ -31,7 +28,7 @@ func TestMount(t *testing.T) {
 				return err
 			}
 			defer root.Close()
-			return untar(bytes.NewReader(layerTar(t, entries...)), root)
+			return untar(bytes.NewReader(layerTar(t, entries...)), root, nil)
 		}); err != nil {
 			t.Fatal(err)
 		}

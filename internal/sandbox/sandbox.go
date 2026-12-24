@@ -31,6 +31,10 @@ type Config struct {
 	Work string
 	// Rootfs is the directory mounted as the sandbox's /.
 	Rootfs string
+	// Writable has the sandbox's changes go to Rootfs, for a build's step, and not to memory.
+	Writable bool
+	// UID and GID are who runs the command.
+	UID, GID int
 	// Args is the command and its arguments.
 	Args []string
 	// Env is the command's environment, as KEY=value.
@@ -93,6 +97,15 @@ func Run(ctx context.Context, c Config) (err error) {
 		return err
 	}
 
+	if c.Writable {
+		// runsc mounts it from the host, where a link would lead out of rootfs.
+		if fi, err := os.Lstat(filepath.Join(rootfs, "tmp")); err != nil {
+			return err
+		} else if !fi.IsDir() {
+			return errors.New("the image's /tmp isn't a directory")
+		}
+	}
+
 	bundle, err := os.MkdirTemp(c.Work, "bundle-")
 	if err != nil {
 		return err
@@ -120,11 +133,14 @@ func Run(ctx context.Context, c Config) (err error) {
 	if c.NetNS != "" {
 		network = "sandbox"
 	}
+	overlay := "root:memory"
+	if c.Writable {
+		overlay = "none"
+	}
 	args := []string{
 		"--root", state,
 		"--network", network,
-		// The root filesystem's changes go to memory, never to Rootfs.
-		"--overlay2", "root:memory",
+		"--overlay2", overlay,
 		// The sandbox gets no cgroup of its own.
 		"--ignore-cgroups",
 	}

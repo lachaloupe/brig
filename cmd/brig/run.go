@@ -39,7 +39,7 @@ type RunArgs struct {
 	// Variables set in the sandbox's environment: NAME=VALUE.
 	Env []string
 
-	// Image the sandbox runs on, such as alpine:3, with its environment: brig pulls it from its registry if it doesn't have it.
+	// Image the sandbox runs on, with its environment: a recipe's (a Dockerfile in ~/.config/brig/images/NAME or /etc/brig/images/NAME), built again as far as it changed; or one that brig build made; or a registry's, such as alpine:3, pulled if brig doesn't have it.
 	Image string
 
 	// Directory mounted as the sandbox's root filesystem, read-only under an in-memory layer, instead of --image: /var/lib/brig/rootfs by default.
@@ -147,27 +147,9 @@ func RunRun(ctx context.Context, args RunArgs) error {
 }
 
 func run(ctx context.Context, args RunArgs) (err error) {
-	rules := &policy.Policy{AllowByDefault: args.Default == DefaultAllow}
-	for _, a := range args.AllowTCP {
-		r, err := policy.ParseTCPRule(a)
-		if err != nil {
-			return err
-		}
-		rules.TCP = append(rules.TCP, r)
-	}
-	for _, a := range args.AllowHTTP {
-		r, err := policy.ParseHTTPRule(a)
-		if err != nil {
-			return err
-		}
-		rules.HTTP = append(rules.HTTP, r)
-	}
-	for _, a := range args.AllowSSH {
-		r, err := policy.ParseSSHRule(a)
-		if err != nil {
-			return err
-		}
-		rules.SSH = append(rules.SSH, r)
+	rules, err := parseRules(args.Default, args.AllowTCP, args.AllowHTTP, args.AllowSSH)
+	if err != nil {
+		return err
 	}
 	n := netConfig{}
 	var decider decide.Decider = rules
@@ -194,16 +176,8 @@ func run(ctx context.Context, args RunArgs) (err error) {
 			return err
 		}
 	}
-	if len(args.Header) > 0 {
-		var hs plugins.Headers
-		for _, a := range args.Header {
-			h, err := plugins.ParseHeader(a)
-			if err != nil {
-				return err
-			}
-			hs = append(hs, h)
-		}
-		n.Plugins = append(n.Plugins, hs)
+	if n.Plugins, err = parseHeaders(args.Header); err != nil {
+		return err
 	}
 	var endpoints []vault.Endpoint
 	for _, a := range args.Oauth {
@@ -270,7 +244,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	}
 
 	id := sandbox.NewID()
-	log, closeLog, err := openLog(ctx, args)
+	log, closeLog, err := openLog(ctx, args.Log, args.LogFormat)
 	if err != nil {
 		return err
 	}
@@ -312,7 +286,8 @@ func run(ctx context.Context, args RunArgs) (err error) {
 			return err
 		}
 	} else {
-		img, err := images.Get(ctx, args.Image, cli.Stderr(ctx))
+		b := stepRunner{Rules: &policy.Policy{AllowByDefault: true}, Runsc: args.Runsc, Debug: args.Debug, Work: work.Path, Log: log, Out: cli.Stderr(ctx)}
+		img, err := resolveImage(ctx, images, args.Image, b)
 		if err != nil {
 			return err
 		}
@@ -325,7 +300,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		log = log.With("image", img.Name, "digest", img.Digest)
 	}
 	if args.Net == NetTAP {
-		env = append(env, trustEnv()...)
+		env = append(env, trustEnv(trustPath)...)
 	}
 	for _, spec := range args.Plugin {
 		p, err := plugins.Start(ctx, spec, log)
@@ -379,6 +354,47 @@ const defaultRootfs = "/var/lib/brig/rootfs"
 // deciderTimeout is how long brig waits for a decision: long enough for a decider that asks someone.
 const deciderTimeout = 5 * time.Minute
 
+func parseRules(byDefault Default, tcp, http, ssh []string) (*policy.Policy, error) {
+	p := &policy.Policy{AllowByDefault: byDefault == DefaultAllow}
+	for _, a := range tcp {
+		r, err := policy.ParseTCPRule(a)
+		if err != nil {
+			return nil, err
+		}
+		p.TCP = append(p.TCP, r)
+	}
+	for _, a := range http {
+		r, err := policy.ParseHTTPRule(a)
+		if err != nil {
+			return nil, err
+		}
+		p.HTTP = append(p.HTTP, r)
+	}
+	for _, a := range ssh {
+		r, err := policy.ParseSSHRule(a)
+		if err != nil {
+			return nil, err
+		}
+		p.SSH = append(p.SSH, r)
+	}
+	return p, nil
+}
+
+func parseHeaders(args []string) (plugins.Set, error) {
+	var hs plugins.Headers
+	for _, a := range args {
+		h, err := plugins.ParseHeader(a)
+		if err != nil {
+			return nil, err
+		}
+		hs = append(hs, h)
+	}
+	if hs == nil {
+		return nil, nil
+	}
+	return plugins.Set{hs}, nil
+}
+
 // environ is the sandbox's environment: nothing of brig's own but the terminal's type.
 func environ(tty bool) []string {
 	env := []string{
@@ -416,6 +432,10 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	configs, err := configDirs()
+	if err != nil {
+		return nil, err
+	}
 	// brig runs the credential helpers it names.
 	docker := os.Getenv("DOCKER_CONFIG")
 	if docker == "" {
@@ -434,7 +454,7 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
 		podman = append(podman, filepath.Join(dir, "containers"))
 	}
-	paths := []string{workdir.Base, images, docker, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants}
+	paths := append(configs, workdir.Base, images, docker, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants)
 	paths = append(paths, podman...)
 	for _, spec := range args.Plugin {
 		path, _, _ := plugins.SplitSpec(spec)

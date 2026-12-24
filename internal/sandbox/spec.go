@@ -1,6 +1,10 @@
 package sandbox
 
-import specs "github.com/opencontainers/runtime-spec/specs-go"
+import (
+	"path/filepath"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+)
 
 // spec is the OCI runtime spec of c's sandbox, with rootfs as its root.
 func spec(c Config, rootfs string) *specs.Spec {
@@ -18,20 +22,29 @@ func spec(c Config, rootfs string) *specs.Spec {
 		}
 		mounts = append(mounts, specs.Mount{Destination: m.Target, Type: "bind", Source: m.Source, Options: []string{"rbind", mode}})
 	}
+	if c.Writable {
+		// runsc would have a /tmp in memory, which the build's next step wouldn't find.
+		mounts = append(mounts, specs.Mount{Destination: "/tmp", Type: "bind", Source: filepath.Join(rootfs, "tmp"), Options: []string{"rbind", "rw"}})
+	}
+	// The sandbox's root has every capability, in gVisor's kernel; another user gains them as on any Linux, by a setuid program.
+	effective := capabilities
+	if c.UID != 0 {
+		effective = nil
+	}
 	return &specs.Spec{
 		Version:  specs.Version,
 		Hostname: c.Hostname,
 		Root:     &specs.Root{Path: rootfs},
 		Process: &specs.Process{
 			Terminal: c.TTY != nil,
+			User:     specs.User{UID: uint32(c.UID), GID: uint32(c.GID)},
 			Args:     c.Args,
 			Env:      c.Env,
 			Cwd:      c.Dir,
-			// The sandbox's root has every capability, in gVisor's kernel.
 			Capabilities: &specs.LinuxCapabilities{
 				Bounding:  capabilities,
-				Effective: capabilities,
-				Permitted: capabilities,
+				Effective: effective,
+				Permitted: effective,
 			},
 		},
 		Mounts: mounts,

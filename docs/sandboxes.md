@@ -8,7 +8,7 @@ The flags after the command are its own: `brig run sh -c 'echo hi'`.
   The in-memory layer has no limit yet: what the sandbox writes there takes the host's memory, and its processes' memory and CPU have none but the host's.
 - `--mount HOST_PATH[:SANDBOX_PATH][:ro|:rw]`, once or more, mounts a folder or a file of the host's, read-write by default.
   What the sandbox writes there is on the host, not in the in-memory layer: mount nothing that holds credentials.
-  brig refuses to mount its own files, its images, the root filesystem and `/proc` and `/sys`, or a folder that holds them, and mounts what it checked, whatever becomes of the path since.
+  brig refuses to mount its own files, its images and their recipes, the root filesystem and `/proc` and `/sys`, or a folder that holds them, and mounts what it checked, whatever becomes of the path since.
   It follows links in the path, which a sandbox may have made in a folder it had read-write.
   What is mounted in a folder isn't in the sandbox: mount it too.
 - `--env NAME=VALUE`, once or more, sets a variable of the sandbox's: brig's environment never goes to the sandbox.

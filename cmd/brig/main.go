@@ -22,6 +22,7 @@ var CLI = cli.Command{
 	Help: "Runs coding agents in gVisor sandboxes.",
 	Commands: []*cli.Command{
 		{Name: "run", Handler: RunRun},
+		{Name: "build", Handler: RunBuild},
 		{Name: "image", Help: "Manages the images that sandboxes run on.", Commands: []*cli.Command{
 			{Name: "pull", Handler: RunImagePull},
 			{Name: "list", Handler: RunImageList},

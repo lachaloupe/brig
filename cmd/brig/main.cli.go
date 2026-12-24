@@ -171,7 +171,7 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					{
 						Name: "image",
 						Type: "string",
-						Help: "Image the sandbox runs on, such as alpine:3, with its environment: brig pulls it from its registry if it doesn't have it.",
+						Help: "Image the sandbox runs on, with its environment: a recipe's (a Dockerfile in ~/.config/brig/images/NAME or /etc/brig/images/NAME), built again as far as it changed; or one that brig build made; or a registry's, such as alpine:3, pulled if brig doesn't have it.",
 					},
 					{
 						Name: "rootfs",
@@ -353,6 +353,204 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Name: "log",
 						Type: "string",
 						Help: "File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens, and HTTP or SSH request it makes, with brig's decision.",
+					},
+					{
+						Name: "log-format",
+						Type: "LogFormat",
+						Parse: func(s string) (any, error) {
+							var v LogFormat
+							err := any(&v).(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+							return v, err
+						},
+						Help: "Format of the log: text or json (one object per line).",
+						Defaults: []string{
+							"text",
+						},
+						Choices: cli.EnumChoices(func() any {
+							var v LogFormat
+							return &v
+						}()),
+						Validate: cli.EnumValidate,
+					},
+					{
+						Name: "debug",
+						Type: "string",
+						Help: "Directory for runsc's debug logs.",
+						Labels: map[string][]string{
+							"path": {
+								"dir",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+				},
+			},
+			{
+				Name: "build",
+				Path: "/build",
+				Help: "Builds an image from a Dockerfile, whose RUN steps run in sandboxes, on a network that leads only to brig.",
+				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+					s := BuildArgs{}
+
+					if p := cmd.Args[0]; p.Value != nil {
+						s.Name = p.Value.(string)
+					}
+
+					if p := cmd.Args[1]; p.Value != nil {
+						s.Context = p.Value.(string)
+					}
+
+					if p := cmd.Args[2]; p.Value != nil {
+						s.File = p.Value.(string)
+					}
+
+					if p := cmd.Args[3]; p.Value != nil {
+						s.BuildArg = p.Value.([]string)
+					}
+
+					if p := cmd.Args[4]; p.Value != nil {
+						s.Target = p.Value.(string)
+					}
+
+					if p := cmd.Args[5]; p.Value != nil {
+						s.Pull = p.Value.(bool)
+					}
+
+					if p := cmd.Args[6]; p.Value != nil {
+						s.NoCache = p.Value.(bool)
+					}
+
+					if p := cmd.Args[7]; p.Value != nil {
+						s.Default = p.Value.(Default)
+					}
+
+					if p := cmd.Args[8]; p.Value != nil {
+						s.AllowTCP = p.Value.([]string)
+					}
+
+					if p := cmd.Args[9]; p.Value != nil {
+						s.AllowHTTP = p.Value.([]string)
+					}
+
+					if p := cmd.Args[10]; p.Value != nil {
+						s.Header = p.Value.([]string)
+					}
+
+					if p := cmd.Args[11]; p.Value != nil {
+						s.Runsc = p.Value.(string)
+					}
+
+					if p := cmd.Args[12]; p.Value != nil {
+						s.Log = p.Value.(string)
+					}
+
+					if p := cmd.Args[13]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[14]; p.Value != nil {
+						s.Debug = p.Value.(string)
+					}
+
+					if err := (RunBuild)(ctx, s); err != nil {
+						return ctx, err
+					}
+
+					ctx = context.WithValue(ctx, cli.Parent{}, "/build")
+					ctx = context.WithValue(ctx, cli.Args("/build"), s)
+					return ctx, nil
+				},
+				Args: []*cli.Arg{
+					{
+						Name:       "name",
+						Type:       "string",
+						Help:       "Name of the image, for brig run --image NAME.",
+						Required:   true,
+						Positional: 1,
+					},
+					{
+						Name:       "context",
+						Type:       "string",
+						Help:       "Directory that COPY and ADD take files from, with the Dockerfile: by default the recipe of NAME, ~/.config/brig/images/NAME or /etc/brig/images/NAME.",
+						Positional: 1,
+					},
+					{
+						Name:    "file",
+						Type:    "string",
+						Aliases: []string{"f"},
+						Help:    "The Dockerfile, by default CONTEXT/Dockerfile.",
+					},
+					{
+						Name: "build-arg",
+						Type: "[]string",
+						Help: "Build arguments: NAME=VALUE, or NAME for the value of brig's variable.",
+					},
+					{
+						Name: "target",
+						Type: "string",
+						Help: "Stage to build, by default the last one.",
+					},
+					{
+						Name: "pull",
+						Type: "bool",
+						Help: "Pull the base images again.",
+					},
+					{
+						Name: "no-cache",
+						Type: "bool",
+						Help: "Do every step again, whatever layers brig has.",
+					},
+					{
+						Name: "default",
+						Type: "Default",
+						Parse: func(s string) (any, error) {
+							var v Default
+							err := any(&v).(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
+							return v, err
+						},
+						Help: "What becomes of what the RUN steps do on the network that no rule names, as brig run's --default.",
+						Defaults: []string{
+							"allow",
+						},
+						Choices: cli.EnumChoices(func() any {
+							var v Default
+							return &v
+						}()),
+						Validate: cli.EnumValidate,
+					},
+					{
+						Name: "allow-tcp",
+						Type: "[]string",
+						Help: "Connections the RUN steps may open, as brig run's --allow-tcp.",
+					},
+					{
+						Name: "allow-http",
+						Type: "[]string",
+						Help: "HTTP requests the RUN steps may make, as brig run's --allow-http.",
+					},
+					{
+						Name: "header",
+						Type: "[]string",
+						Help: "Headers brig sets on the RUN steps' requests to a host, as brig run's --header, such as a private registry's credential, which no layer gets.",
+					},
+					{
+						Name: "runsc",
+						Type: "string",
+						Help: "gVisor's runsc.",
+						Defaults: []string{
+							"/usr/local/bin/runsc",
+						},
+						Labels: map[string][]string{
+							"path": {
+								"exec",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+					{
+						Name: "log",
+						Type: "string",
+						Help: "File brig logs the RUN steps' activity to, instead of stderr, as brig run's --log.",
 					},
 					{
 						Name: "log-format",

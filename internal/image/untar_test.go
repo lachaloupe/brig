@@ -60,7 +60,7 @@ func untarIn(t *testing.T, dir string, entries ...tar.Header) (string, error) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	return path, untar(bytes.NewReader(layerTar(t, entries...)), root)
+	return path, untar(bytes.NewReader(layerTar(t, entries...)), root, nil)
 }
 
 func isWhiteout(fi fs.FileInfo) bool {
@@ -119,11 +119,8 @@ func TestUntar(t *testing.T) {
 	}
 }
 
-// TestUntarWhiteouts wants root, as TestMount does.
 func TestUntarWhiteouts(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("not root")
-	}
+	wantRoot(t)
 	dir, err := untarIn(t, t.TempDir(),
 		tar.Header{Name: "etc/.wh.motd"},
 		tar.Header{Name: "etc/.wh.kept"},
@@ -196,7 +193,7 @@ func TestUntarRefuses(t *testing.T) {
 	}
 	defer root.Close()
 	b := layerTar(t, tar.Header{Name: "file"})
-	if err := untar(bytes.NewReader(b[:514]), root); err == nil {
+	if err := untar(bytes.NewReader(b[:514]), root, nil); err == nil {
 		t.Error("a cut archive: no error")
 	}
 }

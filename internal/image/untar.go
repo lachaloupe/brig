@@ -26,10 +26,10 @@ const (
 	opaqueXattr = "trusted.overlay.opaque"
 )
 
-// untar writes the layer that r reads, an OCI image's, in root, as overlayfs takes it.
+// untar writes the layer that r reads, an OCI image's, in root, as overlayfs takes it, or, with an owner, an archive like any other, whose files are all the owner's.
 // Nothing it has, a path, a link or a whiteout, reaches out of root.
 // It leaves out devices and pipes, which a sandbox has no use for.
-func untar(r io.Reader, root *os.Root) error {
+func untar(r io.Reader, root *os.Root, o *owner) error {
 	// Not their headers, whose attributes may be large.
 	type dir struct {
 		name string
@@ -50,7 +50,9 @@ func untar(r io.Reader, root *os.Root) error {
 			continue
 		}
 		h.Name = clean(h.Name)
-		if strings.HasPrefix(path.Base(h.Name), whiteoutPrefix) {
+		if o != nil {
+			h.Uid, h.Gid = o.uid, o.gid
+		} else if strings.HasPrefix(path.Base(h.Name), whiteoutPrefix) {
 			whiteouts = append(whiteouts, h.Name)
 			continue
 		}
@@ -75,6 +77,9 @@ func untar(r io.Reader, root *os.Root) error {
 	}
 	return nil
 }
+
+// owner is who a file belongs to.
+type owner struct{ uid, gid int }
 
 // clean is an archive's path, relative to its root.
 func clean(p string) string {

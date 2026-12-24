@@ -19,6 +19,7 @@ import (
 //
 //	layers/ID       a layer, as overlayfs takes it: a whiteout is a character device 0:0, and an opaque directory has the attribute trusted.overlay.opaque
 //	pulls/ID.json   an image from a registry
+//	builds/NAME.json  an image brig built
 //	tmp/            layers in the making
 //	lock            locked by each brig that uses the store
 type Store struct {
@@ -28,14 +29,18 @@ type Store struct {
 
 // Image is a stack of layers, and what it says about the commands that run in it.
 type Image struct {
-	// Name is the image's reference.
+	// Name is the image's reference, or the name it was built as.
 	Name string
-	// Digest is its manifest's.
+	// Digest is its manifest's, or a hash of what it was built from.
 	Digest string
 	// Layers are its layers' IDs, the bottom one first.
 	Layers  []string
 	Env     []string
 	Created time.Time
+	// WorkingDir, User and Shell are for the builds from the image.
+	WorkingDir string   `json:",omitempty"`
+	User       string   `json:",omitempty"`
+	Shell      []string `json:",omitempty"`
 }
 
 // ErrInUse is Open's error when another brig uses the store.
@@ -65,7 +70,7 @@ func Open(dir string, exclusive bool) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{dir: dir}
-	for _, d := range []string{"layers", "pulls", "tmp"} {
+	for _, d := range []string{"layers", "pulls", "builds", "tmp"} {
 		if err := os.MkdirAll(s.path(d), 0o700); err != nil {
 			return nil, err
 		}
@@ -175,12 +180,10 @@ func (s *Store) save(path string, img *Image) error {
 
 // List lists the images, by name.
 func (s *Store) List() ([]*Image, error) {
-	paths, err := filepath.Glob(s.path("pulls", "*.json"))
-	if err != nil {
-		return nil, err
-	}
+	pulls, _ := filepath.Glob(s.path("pulls", "*.json"))
+	builds, _ := filepath.Glob(s.path("builds", "*.json"))
 	var images []*Image
-	for _, p := range paths {
+	for _, p := range append(pulls, builds...) {
 		img, err := s.load(p)
 		if err != nil {
 			return nil, err
