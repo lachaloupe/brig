@@ -71,7 +71,10 @@ type RunArgs struct {
 	// brig then is the SSH server for that host and port, and does what is allowed on the real one as USER, with its own credentials.
 	AllowSSH []string
 
-	// File of rules as expressions, in CEL, on each operation: the first rule about it decides, before the --allow-* rules.
+	// Unix socket of a process that decides on each operation, instead of the --allow-* rules and --default.
+	Decider string
+
+	// File of rules as expressions, in CEL, on each operation: the first rule about it decides, before --decider or the --allow-* rules.
 	//cli:path=file
 	Rules string
 
@@ -135,21 +138,32 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	}
 	n := netConfig{}
 	var decider decide.Decider = rules
-	usesSSH := len(rules.SSH) > 0
+	usesSSH := len(rules.SSH) > 0 || len(args.SSHKey) > 0
+	if args.Decider != "" {
+		if len(rules.TCP)+len(rules.HTTP)+len(rules.SSH) > 0 {
+			return errors.New("--decider decides instead of the --allow-* rules")
+		}
+		s := policy.NewSocket(args.Decider, deciderTimeout)
+		defer s.Close()
+		decider = s
+	}
 	if args.Rules != "" {
-		e, err := policy.LoadExpr(args.Rules, rules)
+		e, err := policy.LoadExpr(args.Rules, decider)
 		if err != nil {
 			return err
 		}
 		decider, n.ReadJSON = e, e.UsesJSON()
 		usesSSH = usesSSH || e.UsesSSH()
 	}
-	if args.Net == NetTAP && usesSSH {
+	// A decider may have brig inspect SSH, or not.
+	var noSSH error
+	if args.Net == NetTAP && (usesSSH || args.Decider != "") {
 		var err error
-		if n.SSH, err = loadSSH(args); err != nil {
+		if n.SSH, err = loadSSH(args); err != nil && usesSSH {
 			return err
 		}
 		defer n.SSH.close()
+		usesSSH, noSSH = err == nil, err
 	}
 	mounts, err := mount.ParseAll(args.Mount)
 	if err != nil {
@@ -184,6 +198,9 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	}
 	defer closeLog()
 	log = log.With("sandbox", id)
+	if noSSH != nil {
+		log.Warn("no SSH credentials", "error", noSSH)
+	}
 
 	work, err := workdir.New()
 	if err != nil {
@@ -223,12 +240,15 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
 	return err
 }
+
+// deciderTimeout is how long brig waits for a decision: long enough for a decider that asks someone.
+const deciderTimeout = 5 * time.Minute
 
 // environ is the sandbox's environment: nothing of brig's own but the terminal's type.
 func environ(tty bool) []string {
@@ -263,7 +283,7 @@ func protectedPaths(args RunArgs, usesSSH bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules}
+	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider}
 	if usesSSH {
 		paths = append(paths, args.SSHAgent)
 		paths = append(paths, args.SSHKey...)

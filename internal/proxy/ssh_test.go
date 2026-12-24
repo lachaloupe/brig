@@ -387,6 +387,10 @@ func TestSSHHostKey(t *testing.T) {
 	if r := <-s.done; !strings.Contains(r.Error, "host key mismatch") {
 		t.Errorf("done: %+v", r)
 	}
+	s.HostKeys = nil
+	if _, _, status := run(t, s.login(t, "deploy"), "", command("a")); status != denied {
+		t.Errorf("without credentials: status %d", status)
+	}
 }
 
 func TestSSHLimit(t *testing.T) {

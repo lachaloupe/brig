@@ -6,9 +6,36 @@ The `--allow-*` rules are its built-in decider (see [network](network.md)).
 An operation is `dns` (a name), `tcp` (a connection), `http` (a request on a connection brig inspects) or `ssh` (a command, shell, subsystem or forward).
 [api/decide](../api/decide/decide.go) says what each has.
 
+## A decider of your own
+
+`--decider SOCKET` has brig ask the process that listens on a Unix socket, instead of the `--allow-*` rules and `--default`.
+The protocol is JSON, one message per line (see [api/decide](../api/decide/socket.go), whose `Serve` a decider in Go may use):
+
+```
+brig    → {"version":1,"type":"decide","op":{"id":"12","sandbox":"brig-…","kind":"http","host":"example.com","port":443,"http":{"method":"DELETE","scheme":"https","path":"/x",…}}}
+decider → {"id":"12","decision":{"allow":true,"reason":"a change, once"}}
+brig    → {"version":1,"type":"done","op":{…},"result":{"status":405,"sent":0,"received":558,"duration_ms":16}}
+```
+
+- A decision may have brig inspect a connection (`inspect`: `http`, `https` or `ssh`), and reach a local address (`local`).
+- brig says what came of what the decider allowed, so that it may keep state: allow a call once, or a budget of them.
+- The decider may answer in any order.
+  brig refuses what it doesn't answer within 5 minutes, then says it is done, with an error; and everything while it can't reach it.
+- If the connection breaks, brig connects again, but doesn't say what came of the operations before.
+- Refuse the operations of a `version` you don't know, and the kinds: later versions of brig may have more.
+- An SSH command of plain words comes with them (`argv`), and goes to the server as those words; any other comes with `argv_error`, and goes as it is if allowed.
+- Requests' bodies come only if a rule in `--rules` looks at them.
+
+[examples/once](../examples/once/main.go) lets a sandbox read anything over HTTPS, but make each change only once:
+
+```sh
+once /run/once.sock &
+brig run --decider /run/once.sock
+```
+
 ## Rules as expressions
 
-`--rules FILE` decides with rules in [CEL](https://cel.dev) on each operation, `op`, before the `--allow-*` rules:
+`--rules FILE` decides with rules in [CEL](https://cel.dev) on each operation, `op`, before `--decider` or the `--allow-*` rules:
 
 ```yaml
 rules:
@@ -28,7 +55,7 @@ rules:
     allow: op.http.json.all(k, k in ["Image", "Cmd"]) && op.http.json.Image == "alpine:3"
 ```
 
-- The first rule whose `when` is true decides; if there is none, the `--allow-*` rules and `--default` do.
+- The first rule whose `when` is true decides; if there is none, `--decider`, or the `--allow-*` rules and `--default`, do.
 - `allow` says whether the rule allows the operation: it does if left out.
 - `inspect` says how brig takes a connection the rule allows: `http`, `https`, `ssh`, or `pass`, which lets it through as it is.
   By default, it is `https` on port 443, `http` on port 80, and `pass` on others: a rule on a host's requests holds only if the rule that allows its connections says which ports, as above (a `dns` operation's `op.port` is 0).

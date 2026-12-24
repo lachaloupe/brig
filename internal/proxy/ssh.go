@@ -40,7 +40,7 @@ type SSH struct {
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Auth are brig's credentials on the servers.
 	Auth []ssh.AuthMethod
-	// HostKeys checks the servers' host keys.
+	// HostKeys checks the servers' host keys: without it, brig logs in to none.
 	HostKeys ssh.HostKeyCallback
 
 	channels atomic.Int64
@@ -137,6 +137,9 @@ func (s *session) open(local bool, channel string, data []byte) (ssh.Channel, <-
 
 // connect logs in to the server, as the sandbox's user.
 func (s *session) connect(ctx context.Context) (*ssh.Client, error) {
+	if s.HostKeys == nil {
+		return nil, errors.New("no SSH credentials")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	addr := net.JoinHostPort(s.host, strconv.Itoa(int(s.port)))

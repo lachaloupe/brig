@@ -1,4 +1,4 @@
-// Package policy decides what a sandbox may do outside it, with rules (Policy), or rules as expressions (Expr).
+// Package policy decides what a sandbox may do outside it, with rules (Policy), rules as expressions (Expr), or a process of the user's (Socket).
 //
 // A TCP rule lets connections to a host and port through as they are.
 // An HTTP rule has brig inspect the connections to its host and port, and allows requests on them by method and URL.

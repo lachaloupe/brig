@@ -27,24 +27,24 @@ func (c sshCredentials) close() {
 // loadSSH reads the keys and the known hosts args names, and connects to its agent.
 func loadSSH(args RunArgs) (c sshCredentials, err error) {
 	if c.hostKeys, err = knownhosts.New(args.SSHKnownHosts...); err != nil {
-		return c, fmt.Errorf("known hosts: %w", err)
+		return sshCredentials{}, fmt.Errorf("known hosts: %w", err)
 	}
 	var signers []ssh.Signer
 	for _, path := range args.SSHKey {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return c, err
+			return sshCredentials{}, err
 		}
 		s, err := ssh.ParsePrivateKey(b)
 		if err != nil {
-			return c, fmt.Errorf("%s: %w", path, err)
+			return sshCredentials{}, fmt.Errorf("%s: %w", path, err)
 		}
 		signers = append(signers, s)
 	}
 	keys := func() ([]ssh.Signer, error) { return signers, nil }
 	if args.SSHAgent != "" {
 		if c.agent, err = net.Dial("unix", args.SSHAgent); err != nil {
-			return c, fmt.Errorf("SSH agent: %w", err)
+			return sshCredentials{}, fmt.Errorf("SSH agent: %w", err)
 		}
 		// A client tries each kind of authentication once: the keys and the agent's are one.
 		held := agent.NewClient(c.agent)
