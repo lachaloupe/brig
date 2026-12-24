@@ -1,0 +1,12 @@
+# Claude Code in the current directory, logged in as usual, with /login: brig keeps its OAuth tokens, and the sandbox has only stand-ins.
+description: Claude Code, in the current directory, logged in as usual; only brig has its tokens.
+command: [claude]
+# images/claude, which brig install claude installs too.
+image: claude
+# The directory, and Claude Code's home, for its settings, sessions and stand-ins.
+mount: ["${cwd}", "${state}/home:/root"]
+dir: ${cwd}
+oauth: https://platform.claude.com/v1/oauth/token api.anthropic.com
+vault: ${state}/vault.json
+log: ${state}/brig.log
+env: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

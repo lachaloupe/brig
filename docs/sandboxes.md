@@ -53,6 +53,8 @@ brig profile show tests        # the brig run it stands for
 
 `brig install NAME` installs a profile in `~/.config/brig/profiles`, and its image's [recipe](images.md#from-a-dockerfile), if it has one, in `~/.config/brig/images`.
 
+- `brig run NAME` installs a profile of [brig's own](../profiles), such as [claude](claude.md), if there is none of that name, and says so.
+  It knows their names: no other command has it look for a profile there.
 - It takes `profiles/NAME.yaml` and `images/IMAGE/` from brig's repository, as of the release that runs, or from `--source`, or `$BRIG_SOURCE`: a directory, or an https URL, such as a commit's (`https://raw.githubusercontent.com/OWNER/REPO/COMMIT`).
   From a URL, which lists no directory, a recipe is its Dockerfile, its `.dockerignore`, and the files that its `COPY` and `ADD` name, without wildcards, which aren't executable.
 - It shows the digests of what it installs, and replaces nothing that differs, such as a recipe with your changes, without `--force`.

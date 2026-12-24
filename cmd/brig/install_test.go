@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lachaloupe/brig/profiles"
 	"github.com/lachaloupe/cli"
 )
 
@@ -143,5 +144,31 @@ func TestInstallFromURL(t *testing.T) {
 	}
 	if err := install(t.Context(), InstallArgs{Name: "app", Source: plain.URL}, io.Discard); err == nil || !strings.Contains(err.Error(), "https URL") {
 		t.Errorf("over HTTP: %v", err)
+	}
+}
+
+// TestCatalog checks that brig's own profiles install, with their recipes.
+func TestCatalog(t *testing.T) {
+	src, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inHome(t, nil)
+	files, err := filepath.Glob(filepath.Join(src, "profiles/*.yaml"))
+	if err != nil || files == nil {
+		t.Fatalf("%q, %v", files, err)
+	}
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".yaml")
+		if !profiles.Has(name) {
+			t.Errorf("%s isn't in the catalog", name)
+		}
+		var out strings.Builder
+		if err := install(t.Context(), InstallArgs{Name: name, Source: src}, &out); err != nil || !strings.Contains(out.String(), "images/claude: ") {
+			t.Errorf("%s: %v, %s", name, err, out.String())
+		}
+		if p, err := findProfile(name); err != nil || p == nil || p.Description == "" {
+			t.Errorf("%s: %+v, %v", name, p, err)
+		}
 	}
 }

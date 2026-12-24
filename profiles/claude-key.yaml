@@ -1,0 +1,9 @@
+# Claude Code in the current directory, with brig's $ANTHROPIC_API_KEY: the sandbox has a placeholder, which brig replaces on the requests to Anthropic.
+description: Claude Code, in the current directory, with $ANTHROPIC_API_KEY, which only brig has.
+command: [claude]
+image: claude
+mount: ["${cwd}", "${state}/home:/root"]
+dir: ${cwd}
+header: "api.anthropic.com x-api-key: $ANTHROPIC_API_KEY"
+env: [ANTHROPIC_API_KEY=placeholder, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1]
+log: ${state}/brig.log

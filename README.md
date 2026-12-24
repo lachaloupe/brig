@@ -2,4 +2,10 @@
 
 brig runs coding agents in gVisor sandboxes, and decides what each of their requests may do outside them.
 
+```sh
+sudo brig run claude
+```
+
+runs [Claude Code](docs/claude.md) in the current directory, the only one of yours it sees, with credentials that only brig has.
+
 It is in development: see [sandboxes](docs/sandboxes.md), their [images](docs/images.md) and their [network](docs/network.md), [deciders](docs/deciders.md), [plugins](docs/plugins.md), OAuth tokens and [actions](docs/actions.md), for what it does so far, and [development](docs/development.md) to try it.

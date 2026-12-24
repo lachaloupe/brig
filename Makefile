@@ -6,6 +6,7 @@
 #   make test      the unit tests, with the race detector
 #   make image     build the brig image
 #   make run       a shell in a new sandbox; ARGS='-- uname -a' runs a command instead
+#   make claude    Claude Code in a sandbox, in the directory WORK, this one by default; PROFILE=claude-key uses ANTHROPIC_API_KEY
 #   make e2e       the end-to-end checks in e2e/, in the brig image; E2E=e2e/cli.sh runs some only
 #   make cover     check the coverage of the last make test and make e2e, together
 #   make go        a shell in the Go container; CMD='go mod tidy' runs a command instead
@@ -74,6 +75,21 @@ image:
 run: build
 	docker run --rm $(shell [ -t 0 ] && echo -it || echo -i) --privileged -v $(CURDIR)/bin/brig:/usr/local/bin/brig:ro $(IMAGE) brig run $(ARGS)
 
+# STATE has what the profile keeps, such as brig's OAuth tokens.
+WORK ?= $(CURDIR)
+PROFILE ?= claude
+STATE ?= $(HOME)/.local/state/brig/$(PROFILE)
+.PHONY: claude
+claude: build
+	mkdir -p -m 700 $(STATE)
+	docker run --rm $(shell [ -t 0 ] && echo -it || echo -i) --privileged -e ANTHROPIC_API_KEY -e BRIG_SOURCE=/brig \
+		-v $(CURDIR)/bin/brig:/usr/local/bin/brig:ro -v $(CURDIR)/profiles:/brig/profiles:ro -v $(CURDIR)/images:/brig/images:ro \
+		-v $(E2E_IMAGES):/root/.local/share/brig -v $(STATE):/root/.local/state/brig/$(PROFILE) -v $(WORK):/work -w /work \
+		$(IMAGE) brig run $(PROFILE) $(ARGS)
+
+# E2E_IMAGES keeps the claude image from one run to the next.
+E2E_IMAGES ?= brig-e2e-images
+
 # Each check runs in a container of its own, several at once with make -j.
 E2E ?= $(filter-out e2e/lib.sh,$(wildcard e2e/*.sh))
 RUNS := $(E2E:%=run/%)
@@ -84,6 +100,7 @@ e2e: $(RUNS)
 e2e-build:
 	rm -rf cov/e2e && mkdir -p cov/e2e
 	$(GO) go build $(COVER) -o bin/cover/ ./cmd/... ./examples/...
+	$(GO) go build -o bin/cover/ ./e2e/fake
 	$(GO) go test -c $(COVER) -o bin/cover/ ./internal/image
 
 run/e2e/docker.sh: e2e-alpine
@@ -93,9 +110,10 @@ e2e-alpine:
 
 $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
-		$(foreach b,brig brig-aws brig-git once image.test,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
+		$(foreach b,brig brig-aws brig-git once fake image.test,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
 		$(if $(filter e2e/docker.sh,$*),-v /var/run/docker.sock:/var/run/docker.sock) \
 		$(if $(filter e2e/image.sh e2e/build.sh,$*),-v /root/.local/share/brig) \
+		$(if $(filter e2e/claude.sh,$*),-v $(E2E_IMAGES):/root/.local/share/brig -v $(CURDIR)/profiles:/brig/profiles:ro -v $(CURDIR)/images:/brig/images:ro) \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
 		$(IMAGE) timeout -s KILL 300 /$*
 

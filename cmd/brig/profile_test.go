@@ -172,6 +172,7 @@ func TestRunProfile(t *testing.T) {
 		// Not a profile: the working directory's.
 		"work/.config/brig/profiles/local.yaml": agentYAML,
 	})
+	t.Setenv("BRIG_SOURCE", dir)
 	var line []string
 	rerun = func(ctx context.Context, argv []string) error {
 		line = argv
@@ -194,10 +195,11 @@ func TestRunProfile(t *testing.T) {
 		{"brig run local", "local", false, ""},
 		{"brig run bad", "bad", false, "no command"},
 		{"brig run", "/bin/sh", false, ""},
+		{"brig run claude", "claude", true, "no profile claude in "},
 	} {
 		line, os.Args = nil, strings.Fields(c.argv)
 		ran, err := runProfile(t.Context(), strings.Fields(c.args))
-		if ran != c.ran || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) || (line != nil) != c.ran {
+		if ran != c.ran || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) || (line != nil) != (c.ran && c.err == "") {
 			t.Errorf("%s: %v, %v, %q", c.argv, ran, err, line)
 		}
 	}

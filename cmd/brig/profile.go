@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/lachaloupe/brig/internal/policy"
+	"github.com/lachaloupe/brig/profiles"
 	"github.com/lachaloupe/cli"
 	"go.yaml.in/yaml/v3"
 )
@@ -237,6 +238,14 @@ func runProfile(ctx context.Context, args []string) (ran bool, err error) {
 		return false, nil
 	}
 	p, err := findProfile(args[0])
+	if err == nil && p == nil && profiles.Has(args[0]) {
+		stderr := cli.Stderr(ctx)
+		fmt.Fprintf(stderr, "brig: no profile %s yet: installing it from %s\n", args[0], source(""))
+		if err := install(ctx, InstallArgs{Name: args[0]}, stderr); err != nil {
+			return true, err
+		}
+		p, err = findProfile(args[0])
+	}
 	if p == nil {
 		return false, err
 	}
