@@ -150,8 +150,13 @@ func RunRun(ctx context.Context, args RunArgs) error {
 	if ran, err := runProfile(ctx, args.Command); ran || err != nil {
 		return err
 	}
+	if callerOf(ctx) != nil {
+		return run(ctx, args)
+	}
+	say := newerRelease(ctx, cli.Stderr(ctx))
 	err := run(ctx, args)
-	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok && callerOf(ctx) == nil {
+	say()
+	if exit, ok := errors.AsType[*sandbox.ExitError](err); ok {
 		// The command's own failure, which it reported itself.
 		os.Exit(exit.Code)
 	}

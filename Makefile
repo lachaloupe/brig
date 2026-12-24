@@ -100,7 +100,7 @@ e2e: $(RUNS)
 
 e2e-build:
 	rm -rf cov/e2e && mkdir -p cov/e2e
-	$(GO) go build $(COVER) -o bin/cover/ ./cmd/... ./examples/...
+	$(GO) go build $(COVER) -o bin/cover/ ./cmd/... ./examples/... ./internal/tools/release
 	$(GO) go build -o bin/cover/ ./e2e/fake
 	$(GO) go test -c $(COVER) -o bin/cover/ ./internal/image
 
@@ -111,7 +111,7 @@ e2e-alpine:
 
 $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
-		$(foreach b,brig brig-aws brig-git once fake image.test,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
+		$(foreach b,brig brig-aws brig-git once release fake image.test,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro -v $(CURDIR)/examples:/examples:ro \
 		$(if $(filter e2e/docker.sh,$*),-v /var/run/docker.sock:/var/run/docker.sock) \
 		$(if $(filter e2e/image.sh e2e/build.sh,$*),-v /root/.local/share/brig) \
 		$(if $(filter e2e/claude.sh,$*),-v $(E2E_IMAGES):/root/.local/share/brig -v $(CURDIR)/profiles:/brig/profiles:ro -v $(CURDIR)/images:/brig/images:ro) \

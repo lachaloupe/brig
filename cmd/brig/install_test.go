@@ -51,6 +51,12 @@ func TestInstall(t *testing.T) {
 		t.Errorf("run: %v, %v", fi, err)
 	}
 
+	// A new version replaces what brig installed.
+	if err := os.WriteFile(filepath.Join(src, "images/app/Dockerfile"), []byte("FROM alpine:3\nCOPY bin/run /\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	try("app", false, recipe+": installed")
+
 	// A change of the user's is kept, and then nothing else is written.
 	if err := os.WriteFile(filepath.Join(recipe, "mine"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -58,7 +64,10 @@ func TestInstall(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "profiles/app.yaml"), []byte(appYAML+"net: none\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	try("app", false, "--force replaces it")
+	try("app", false, "images/app isn't as brig installed it")
+	if b, err := os.ReadFile(filepath.Join(dir, "config/brig/profiles/app.yaml")); err != nil || string(b) != appYAML {
+		t.Errorf("the profile: %s, %v", b, err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "config/brig/profiles/app.yaml"), []byte(appYAML+"net: none\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

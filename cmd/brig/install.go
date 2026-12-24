@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,11 +38,11 @@ type InstallArgs struct {
 	// Directory or https URL to take profiles/NAME.yaml from, and images/IMAGE/, the recipe of its image: brig's repository by default, or $BRIG_SOURCE.
 	Source string
 
-	// Replace a profile or a recipe that differs.
+	// Replace a profile or a recipe with changes of yours.
 	Force bool
 }
 
-// RunInstall installs a profile, and the recipe of its image, in brig's configuration.
+// RunInstall installs a profile, and the recipe of its image, in brig's configuration, or their new version.
 func RunInstall(ctx context.Context, args InstallArgs) error {
 	return install(ctx, args, cli.Stdout(ctx))
 }
@@ -53,19 +55,27 @@ func install(ctx context.Context, args InstallArgs, w io.Writer) error {
 		return err
 	}
 	// Nothing is written unless all of it can be.
+	installed, err := loadInstalled()
+	if err != nil {
+		return err
+	}
 	for _, p := range parts {
-		if p.state() == differs && !args.Force {
-			return fmt.Errorf("%s isn't as %s has it: --force replaces it", p.path, src)
+		if p.state(installed[p.path]) == changed && !args.Force {
+			return fmt.Errorf("%s isn't as brig installed it, nor as %s has it: --force replaces it", p.path, src)
 		}
 	}
 	// The recipe first: a profile without it would run a registry's image of that name.
 	for _, p := range slices.Backward(parts) {
 		state := "unchanged"
-		if p.state() != same {
+		if p.state("") != same {
 			if err := p.write(); err != nil {
 				return err
 			}
 			state = "installed"
+		}
+		installed[p.path] = digest(p.files)
+		if err := installed.save(); err != nil {
+			return err
 		}
 		fmt.Fprintf(w, "%s: %s\n", p.path, state)
 		for _, name := range slices.Sorted(maps.Keys(p.files)) {
@@ -281,18 +291,78 @@ func readTree(root string) (map[string]sourceFile, error) {
 const (
 	missing = iota
 	same
-	differs
+	// outdated is as brig installed it, from another version of the source.
+	outdated
+	changed
 )
 
-// state says whether p is installed, and as it is.
-func (p part) state() int {
+// state says whether p is installed, and as it is, or else as the digest installed says.
+func (p part) state(installed string) int {
 	if _, err := os.Lstat(p.path); errors.Is(err, fs.ErrNotExist) {
 		return missing
 	}
-	if files, err := readTree(p.path); err != nil || !maps.EqualFunc(files, p.files, sourceFile.equal) {
-		return differs
+	files, err := readTree(p.path)
+	switch {
+	case err != nil:
+		return changed
+	case maps.EqualFunc(files, p.files, sourceFile.equal):
+		return same
+	case digest(files) == installed:
+		return outdated
 	}
-	return same
+	return changed
+}
+
+// digest is that of files, with their names.
+func digest(files map[string]sourceFile) string {
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		f := files[name]
+		fmt.Fprintf(h, "%q %t %x\n", name, f.exec, sha256.Sum256(f.content))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// installs are the digests of what brig installed, by its path: what is still so has no change of the user's.
+type installs map[string]string
+
+func installsPath() (string, error) {
+	dirs, err := configDirs()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dirs[0], "installed.json"), nil
+}
+
+func loadInstalled() (installs, error) {
+	path, err := installsPath()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return installs{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	all := installs{}
+	if err := json.Unmarshal(b, &all); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return all, nil
+}
+
+func (all installs) save() error {
+	path, err := installsPath()
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(all, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
 }
 
 // write installs p whole, in place of what is there.

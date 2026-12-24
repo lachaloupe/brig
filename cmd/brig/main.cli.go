@@ -708,7 +708,7 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 			{
 				Name: "install",
 				Path: "/install",
-				Help: "Installs a profile, and the recipe of its image, in brig's configuration.",
+				Help: "Installs a profile, and the recipe of its image, in brig's configuration, or their new version.",
 				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
 					s := InstallArgs{}
 
@@ -748,7 +748,7 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					{
 						Name: "force",
 						Type: "bool",
-						Help: "Replace a profile or a recipe that differs.",
+						Help: "Replace a profile or a recipe with changes of yours.",
 					},
 				},
 			},
@@ -803,6 +803,54 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 								Required:   true,
 								Positional: 1,
 							},
+						},
+					},
+				},
+			},
+			{
+				Name: "upgrade",
+				Path: "/upgrade",
+				Help: "Upgrades brig, its plugins and gVisor's runsc to a release, if brig's release key signed it.",
+				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+					s := UpgradeArgs{}
+
+					if p := cmd.Args[0]; p.Value != nil {
+						s.Check = p.Value.(bool)
+					}
+
+					if p := cmd.Args[1]; p.Value != nil {
+						s.To = p.Value.(string)
+					}
+
+					if p := cmd.Args[2]; p.Value != nil {
+						s.Runsc = p.Value.(string)
+					}
+
+					if err := (RunUpgrade)(ctx, s); err != nil {
+						return ctx, err
+					}
+
+					ctx = context.WithValue(ctx, cli.Parent{}, "/upgrade")
+					ctx = context.WithValue(ctx, cli.Args("/upgrade"), s)
+					return ctx, nil
+				},
+				Args: []*cli.Arg{
+					{
+						Name: "check",
+						Type: "bool",
+						Help: "Only say what it would do.",
+					},
+					{
+						Name: "to",
+						Type: "string",
+						Help: "Release to install, such as v1.2.3, even an older one: by default, the latest, if it is newer.",
+					},
+					{
+						Name: "runsc",
+						Type: "string",
+						Help: "gVisor's runsc, which goes with the release too, unless it is newer than the one the release was tested with.",
+						Defaults: []string{
+							"/usr/local/bin/runsc",
 						},
 					},
 				},

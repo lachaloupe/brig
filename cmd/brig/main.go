@@ -34,6 +34,7 @@ var CLI = cli.Command{
 			{Name: "list", Handler: RunProfileList},
 			{Name: "show", Handler: RunProfileShow},
 		}},
+		{Name: "upgrade", Handler: RunUpgrade},
 		{Name: "version", Handler: RunVersion},
 	},
 }

@@ -1,13 +1,16 @@
 // Package release is how brig's releases are signed.
+// It has the standard library only, so that the job with the release key downloads no other code.
 //
 // A release has VERSION, its tag; brig_linux_ARCH.tar.gz, brig and its plugins; gvisor_VERSION_ARCH.tar.bz2, the gVisor release that brig was tested with; and SHA256SUMS, their digests, with its signature, SHA256SUMS.sig.
 package release
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	_ "embed"
 	"encoding/base64"
 	"errors"
+	"os"
 	"strings"
 )
 
@@ -16,9 +19,9 @@ import (
 //go:embed release.pub
 var publicKey string
 
-// PublicKey is the key that releases are signed with.
+// PublicKey is the key that releases are signed with, or $BRIG_RELEASE_PUBLIC_KEY, a mirror's.
 func PublicKey() (ed25519.PublicKey, error) {
-	return ParseKey(publicKey)
+	return ParseKey(cmp.Or(os.Getenv("BRIG_RELEASE_PUBLIC_KEY"), publicKey))
 }
 
 // ParseKey parses a public key in base64.

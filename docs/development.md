@@ -27,6 +27,7 @@ The CLI is built with [lachaloupe/cli](https://github.com/lachaloupe/cli): each 
 - `internal/image`: the images sandboxes run on.
 - `internal/mount`: the host's files in a sandbox.
 - `internal/release`: how releases are signed.
+- `internal/upgrade`: how brig gets them.
 - `internal/workdir`: brig's working files, in `/run/brig`.
 - `e2e/`: end-to-end checks, run by `make e2e`.
 
@@ -44,3 +45,10 @@ Who may push such a tag may thus sign a release, or take the key: in the reposit
 
 [install.sh](../install.sh) installs a release.
 It checks the files against `SHA256SUMS`, but not its signature, as it comes from the same place as the files.
+`brig upgrade` checks the signature too, with the key built into the brig that runs it, and that the files are of the release they are at.
+It takes brig and its plugins from a newer release, or `--to TAG`, and gVisor's `runsc` if it is older than the release's.
+A new key is thus for the releases after the first that has it: brigs before that one can't check them, and need `install.sh`.
+
+A released brig on a terminal looks for a newer release once a day, as `brig run` starts, and says so as it ends; `BRIG_NO_UPDATE_CHECK=1` has it not.
+Who serves the releases may hide a new one, but not pass off another's files as brig's.
+`BRIG_RELEASES` and `BRIG_RELEASE_PUBLIC_KEY` are the URL and the key of a mirror that signs its own.
