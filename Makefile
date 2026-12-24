@@ -9,6 +9,7 @@
 #   make claude    Claude Code in a sandbox, in the directory WORK, this one by default; PROFILE=claude-key uses ANTHROPIC_API_KEY
 #   make e2e       the end-to-end checks in e2e/, in the brig image; E2E=e2e/cli.sh runs some only
 #   make cover     check the coverage of the last make test and make e2e, together
+#   make dist      the files of the release VERSION, in dist/
 #   make go        a shell in the Go container; CMD='go mod tidy' runs a command instead
 
 GO_VERSION := $(shell awk '/^go /{print $$2; exit}' go.mod)
@@ -33,7 +34,7 @@ GO = @mkdir -p $(GO_MOD_CACHE) $(GO_BUILD_CACHE) && docker run --rm $(DOCKER_FLA
 
 COVER := -cover -covermode=atomic -coverpkg=./...
 
-.PHONY: build generate lint test image run e2e cover go
+.PHONY: build generate lint test image run e2e cover dist sign release-key go
 
 build:
 	$(GO) go build -o bin/ ./cmd/... ./examples/...
@@ -50,7 +51,7 @@ lint-commits:
 	ci/commits.sh
 
 lint-shell:
-	docker run --rm -v $(CURDIR):/src:ro -w /src $(SHELLCHECK_IMAGE) $(wildcard ci/*.sh e2e/*.sh)
+	docker run --rm -v $(CURDIR):/src:ro -w /src $(SHELLCHECK_IMAGE) install.sh $(wildcard ci/*.sh e2e/*.sh)
 
 lint-generated:
 	$(GO) ci/generated.sh
@@ -114,11 +115,29 @@ $(RUNS): run/%: e2e-build
 		$(if $(filter e2e/docker.sh,$*),-v /var/run/docker.sock:/var/run/docker.sock) \
 		$(if $(filter e2e/image.sh e2e/build.sh,$*),-v /root/.local/share/brig) \
 		$(if $(filter e2e/claude.sh,$*),-v $(E2E_IMAGES):/root/.local/share/brig -v $(CURDIR)/profiles:/brig/profiles:ro -v $(CURDIR)/images:/brig/images:ro) \
+		$(if $(filter e2e/installer.sh,$*),-v $(CURDIR)/install.sh:/install.sh:ro) \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
 		$(IMAGE) timeout -s KILL 300 /$*
 
 cover:
 	$(GO) sh -ec 'go tool covdata textfmt -i=cov/unit,cov/e2e -o cov/all.txt; ci/coverage.sh cov/all.txt'
+
+# VERSION goes through the environment, not a command, as a tag may be anything.
+dist: DOCKER_FLAGS = -e VERSION
+dist:
+	$(GO) ci/dist.sh
+
+# The release key is only in this container's environment, which has no network.
+sign: DOCKER_FLAGS = -e BRIG_RELEASE_KEY --network none
+sign:
+	$(GO) go run ./internal/tools/release sign dist/SHA256SUMS
+
+# A new release key: the private one goes to GitHub only, for the jobs of tags v* only.
+release-key:
+	echo '{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}' | \
+		gh api --silent -X PUT 'repos/{owner}/{repo}/environments/release' --input -
+	gh api --silent 'repos/{owner}/{repo}/environments/release/deployment-branch-policies' -f name='v*' -f type=tag
+	$(GO) go run ./internal/tools/release keygen internal/release/release.pub | gh secret set BRIG_RELEASE_KEY --env release
 
 go: DOCKER_FLAGS = $(if $(CMD),,-it)
 go:

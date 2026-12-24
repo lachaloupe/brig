@@ -1,0 +1,62 @@
+# Releases a tag v*: see docs/development.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  # Without the release key, nor a token that writes.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: make image
+      - run: make -j2 test e2e
+      - run: make dist
+        env:
+          VERSION: ${{ github.ref_name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # What the key signs is this tag's.
+      - run: cd dist && test "$(cat VERSION)" = "$TAG" && sha256sum -c SHA256SUMS
+        env:
+          TAG: ${{ github.ref_name }}
+      - run: make sign
+        env:
+          BRIG_RELEASE_KEY: ${{ secrets.BRIG_RELEASE_KEY }}
+      # A tag such as v1.2.3-rc.1 is never the latest release.
+      - run: |
+          case $TAG in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          gh release create "$TAG" --verify-tag --generate-notes --prerelease=$prerelease dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

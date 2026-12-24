@@ -3,6 +3,7 @@
 brig runs coding agents in gVisor sandboxes, and decides what each of their requests may do outside them.
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/lachaloupe/brig/main/install.sh | sh
 sudo brig run claude
 ```
 
