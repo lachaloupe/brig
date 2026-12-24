@@ -87,7 +87,7 @@ e2e-build:
 
 $(RUNS): run/%: e2e-build
 	@docker run --rm --privileged \
-		$(foreach b,brig brig-aws once,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro \
+		$(foreach b,brig brig-aws brig-git once,-v $(CURDIR)/bin/cover/$(b):/usr/local/bin/$(b):ro) -v $(CURDIR)/e2e:/e2e:ro \
 		-v $(CURDIR)/cov/e2e:/cov -e GOCOVERDIR=/cov \
 		$(IMAGE) timeout -s KILL 300 /$*
 

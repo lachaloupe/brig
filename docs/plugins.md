@@ -19,7 +19,35 @@ brig refuses a request that a plugin fails on.
 func main() { plugin.Main(handler{}) }
 ```
 
+An SSH command's input only comes once the command runs: the decider is asked about the command, then again about what the plugin reads in its input, before the server gets any of it.
+
 Plugins see the requests that brig inspects, as it does by default on ports 443 and 80.
+
+## Git
+
+`brig-git` says what git's requests are, over HTTP and SSH, on the repository `resource`:
+
+- `fetch`, for a clone or a fetch;
+- `receive-pack`, for the start of a push, which changes nothing yet;
+- `push`, with the refs it updates in `data.updates`: `ref`, `old`, `new`, `create` and `delete`; and its `data.capabilities`.
+
+```yaml
+rules:
+  - name: the git server
+    when: op.kind in ["dns", "tcp"] && op.host == "git.example.com" && op.port in [0, 22]
+    inspect: ssh
+  - name: push to agent/ branches only
+    when: op.kind == "ssh" && op.host == "git.example.com" && op.api.action == "push"
+    allow: op.api.data.updates.all(u, u.ref.startsWith("refs/heads/agent/") && !u.delete)
+  - name: git only
+    when: op.kind == "ssh" && op.host == "git.example.com"
+    allow: op.api.plugin == "git"
+```
+
+- List what to allow, as the last rule does, rather than what to refuse: a server may have other ways to change a ref, such as its web API, or other spellings of a repository, such as its case or without `.git`.
+- brig sees which commits a push moves a ref from and to, not whether it is forced.
+- `"push-options" in op.api.data.capabilities` says a push has options, which some servers take as commands, such as GitLab's to open a merge request: the plugin doesn't read them.
+- It refuses signed pushes.
 
 ## AWS
 

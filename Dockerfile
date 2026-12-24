@@ -8,7 +8,7 @@ RUN apk add --no-cache bind-tools ca-certificates curl git netcat-openbsd openss
 
 FROM alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # ip, for the sandboxes' network; script, git, and HTTP and SSH servers, for the checks.
-RUN apk add --no-cache busybox-extras git iproute2 openssh util-linux-misc
+RUN apk add --no-cache busybox-extras git git-daemon iproute2 openssh util-linux-misc
 # gVisor's release, and its archives' SHA-512, as gVisor publishes them.
 ARG GVISOR=20261214.0
 ARG GVISOR_SHA512_x86_64=d35b77097cb495e00b506532a66fd0459563cf20aee32df660eed4c51da48f4f39af2551b30cdca0d4e68c51c421ea78a92da22d6e6d4655d756887df9298181

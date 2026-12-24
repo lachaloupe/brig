@@ -95,7 +95,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(knownHosts, sshCA.KnownHosts(), 0o644); err != nil {
 		return nil, err
 	}
-	ssh := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys}
+	ssh := &proxy.SSH{CA: sshCA, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, Auth: n.SSH.auth, HostKeys: n.SSH.hostKeys, Plugins: n.Plugins}
 
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)

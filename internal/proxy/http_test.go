@@ -290,7 +290,17 @@ func (signer) Name() string        { return "signer" }
 func (signer) Matches(string) bool { return true }
 func (signer) Signs() bool         { return true }
 
+func (signer) SSH() bool { return true }
+
 func (s signer) Classify(_ context.Context, c *plugin.Classify) (*plugin.Classification, error) {
+	if c.SSH != nil {
+		// A command's action is the line on its input.
+		line, _, ok := strings.Cut(string(c.Body), "\n")
+		if !ok && c.EOF {
+			return nil, errors.New("no line")
+		}
+		return &plugin.Classification{Action: line, More: !ok}, s.classify
+	}
 	return &plugin.Classification{Action: c.HTTP.Method + " " + c.HTTP.URL}, s.classify
 }
 

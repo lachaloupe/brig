@@ -16,6 +16,7 @@ import (
 
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -323,6 +324,48 @@ func TestSSHForward(t *testing.T) {
 	}
 	if _, _, err := c.OpenChannel("direct-tcpip", []byte("bad")); err == nil {
 		t.Error("opened a malformed forward")
+	}
+}
+
+// byAction is a decider that allows the commands, and of what a plugin says of their input, only good.
+type byAction struct{ done chan decide.Op }
+
+func (byAction) Decide(_ context.Context, op decide.Op) (decide.Decision, error) {
+	return decide.Decision{Allow: op.API.Action == "" || op.API.Action == "good", Local: true, Reason: "by action"}, nil
+}
+
+func (d byAction) Done(op decide.Op, _ decide.Result) { d.done <- op }
+
+// TestSSHInput checks that the server gets a command's input only once the decider allows what a plugin says of it.
+func TestSSHInput(t *testing.T) {
+	s := newSSHSandbox(t)
+	d := byAction{make(chan decide.Op, 10)}
+	s.Decider = policy.NewSession(d, "test")
+	s.Plugins = plugins.Set{signer{}}
+	c := s.login(t, "deploy")
+	for _, test := range []struct {
+		in, stderr string
+		status     int
+		done       []string
+	}{
+		{"good\nmore", "good\nmore", 7, []string{"good", ""}},
+		{"bad\nmore", "brig: this exec is not allowed: by action\r\n", denied, []string{""}},
+		{"none", "brig: signer: no line\r\n", denied, []string{""}},
+	} {
+		_, stderr, status := run(t, c, test.in, command("x"))
+		if stderr != test.stderr || status != test.status {
+			t.Errorf("%q: %q, %d", test.in, stderr, status)
+		}
+		for _, action := range test.done {
+			if op := <-d.done; op.API.Action != action {
+				t.Errorf("%q: done %+v", test.in, op.API)
+			}
+		}
+	}
+
+	s.Plugins = plugins.Set{signer{classify: errors.New("no idea")}}
+	if _, stderr, status := run(t, c, "", command("x")); stderr != "brig: signer: no idea\r\n" || status != denied {
+		t.Errorf("a plugin's error: %q, %d", stderr, status)
 	}
 }
 

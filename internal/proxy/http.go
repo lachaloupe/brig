@@ -213,6 +213,13 @@ func (s signing) RoundTrip(r *http.Request) (*http.Response, error) {
 	return s.RoundTripper.RoundTrip(r)
 }
 
+func withAPI(log *slog.Logger, api *decide.APIOp) *slog.Logger {
+	if api.Plugin == "" {
+		return log
+	}
+	return log.With("plugin", api.Plugin, "service", api.Service, "action", api.Action, "resource", api.Resource)
+}
+
 // begin reports whether the connection still takes requests, and counts one more if so.
 func (h *handler) begin() bool {
 	h.mu.Lock()
@@ -266,9 +273,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusBadRequest, err.Error())
 		return
 	}
-	if api.Plugin != "" {
-		log = log.With("plugin", api.Plugin, "service", api.Service, "action", api.Action, "resource", api.Resource)
-	}
+	log = withAPI(log, api)
 	if signer != nil {
 		log = log.With("signer", api.Signer)
 	}

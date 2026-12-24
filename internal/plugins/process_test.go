@@ -12,8 +12,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/api/plugin"
 )
 
@@ -21,7 +23,7 @@ import (
 type fake struct{ name string }
 
 func (f fake) Info() plugin.Info {
-	return plugin.Info{Name: f.name, Hosts: []string{"*.Test"}, Sign: true, Env: []string{"FAKE=1"}}
+	return plugin.Info{Name: f.name, Hosts: []string{"*.Test"}, Sign: true, SSH: true, Env: []string{"FAKE=1"}}
 }
 
 func (fake) Classify(ctx context.Context, c *plugin.Classify) (*plugin.Classification, error) {
@@ -34,7 +36,14 @@ func (fake) Classify(ctx context.Context, c *plugin.Classify) (*plugin.Classific
 		return nil, ctx.Err()
 	case c.Host == "exit.test":
 		os.Exit(3)
+	case c.SSH != nil && c.SSH.Command == "none":
+		return nil, nil
+	case c.SSH != nil && (len(c.Body) >= 5 || c.SSH.Command == "quick"):
+		return &plugin.Classification{Action: c.SSH.Command + " " + string(c.Body)}, nil
 	case !c.EOF || c.Host == "greedy.test":
+		if c.SSH != nil {
+			return &plugin.Classification{Action: c.SSH.Command, More: true}, nil
+		}
 		return &plugin.Classification{More: true}, nil
 	}
 	return &plugin.Classification{Action: string(c.Body), Data: map[string]any{"length": len(c.Body)}, NoSign: c.Host == "nosign.test"}, nil
@@ -171,6 +180,41 @@ func TestProcess(t *testing.T) {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("no %.20s in the log", want)
 		}
+	}
+}
+
+func TestClassifySSH(t *testing.T) {
+	p := startFake(t, io.Discard)
+	s := Set{Headers{}, p}
+	for _, c := range []struct{ host, command, action, plugin string }{
+		{"a.test", "quick", "quick ", "fake"},
+		{"a.test", "none", "", ""},
+		{"a.example", "quick", "", ""},
+	} {
+		api, input, err := s.ClassifySSH(t.Context(), c.host, 22, &decide.SSHOp{Command: c.command})
+		if err != nil || input != nil || api.Action != c.action || api.Plugin != c.plugin {
+			t.Errorf("%+v: %+v, %v", c, api, err)
+		}
+	}
+
+	api, input, err := s.ClassifySSH(t.Context(), "a.test", 22, &decide.SSHOp{Command: "slow"})
+	if err != nil || input == nil || api.Action != "slow" {
+		t.Fatalf("%+v, %v", api, err)
+	}
+	api, in, err := input(iotest.OneByteReader(strings.NewReader("input, and more")))
+	if err != nil || api.Action != "slow input" {
+		t.Fatalf("%+v, %v", api, err)
+	}
+	if b, err := io.ReadAll(in); err != nil || string(b) != "input, and more" {
+		t.Errorf("left: %q, %v", b, err)
+	}
+
+	_, input, err = s.ClassifySSH(t.Context(), "greedy.test", 22, &decide.SSHOp{Command: "slow"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := input(strings.NewReader("in")); err == nil {
+		t.Error("too little input: no error")
 	}
 }
 

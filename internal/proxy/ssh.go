@@ -17,6 +17,7 @@ import (
 
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -42,6 +43,8 @@ type SSH struct {
 	Auth []ssh.AuthMethod
 	// HostKeys checks the servers' host keys: without it, brig logs in to none.
 	HostKeys ssh.HostKeyCallback
+	// Plugins tell the decider what the commands are.
+	Plugins plugins.Set
 
 	channels atomic.Int64
 }
@@ -196,11 +199,11 @@ func (s *session) refuse(r *ssh.Request) {
 	r.Reply(false, nil)
 }
 
-// decide asks the decider about q.
+// decide asks the decider about q, which is api.
 // It returns the operation, the decision, and the log about it.
-func (s *session) decide(q *decide.SSHOp) (decide.Op, decide.Decision, *slog.Logger) {
-	op, d := s.Decider.Decide(s.ctx, decide.Op{Kind: decide.KindSSH, Host: s.host, Port: s.port, SSH: q})
-	log := s.log.With("op", op.ID, "request", q.Request)
+func (s *session) decide(q *decide.SSHOp, api *decide.APIOp) (decide.Op, decide.Decision, *slog.Logger) {
+	op, d := s.Decider.Decide(s.ctx, decide.Op{Kind: decide.KindSSH, Host: s.host, Port: s.port, SSH: q, API: api})
+	log := withAPI(s.log, api).With("op", op.ID, "request", q.Request)
 	switch q.Request {
 	case decide.SSHExec:
 		log = log.With("command", q.Command)
@@ -281,13 +284,22 @@ func (s *session) start(ch ssh.Channel, reqs <-chan *ssh.Request, r *ssh.Request
 		s.refuse(r)
 		return
 	}
-	// end has the sandbox's client show why, as a command's stderr.
-	end := func(why string) {
-		r.Reply(true, nil)
+	// fail has the sandbox's client show why, as a command's stderr, and end does instead of running the command.
+	fail := func(why string) {
 		io.WriteString(ch.Stderr(), why+"\r\n")
 		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{denied}))
 	}
-	op, d, log := s.decide(q)
+	end := func(why string) {
+		r.Reply(true, nil)
+		fail(why)
+	}
+	api, input, err := s.Plugins.ClassifySSH(s.ctx, s.host, s.port, q)
+	if err != nil {
+		s.log.Info("ssh", "request", q.Request, "command", q.Command, "decision", "deny", "reason", err.Error())
+		end("brig: " + err.Error())
+		return
+	}
+	op, d, log := s.decide(q, api)
 	if !d.Allow {
 		log.Info("ssh", "decision", "deny")
 		end(why(q, d.Reason))
@@ -338,8 +350,19 @@ func (s *session) start(ch ssh.Channel, reqs <-chan *ssh.Request, r *ssh.Request
 	r.Reply(true, nil)
 
 	var running, output sync.WaitGroup
+	// refused says why the server doesn't get the input, once it is refused.
+	var refused atomic.Pointer[string]
 	running.Go(func() {
-		res.Sent, _ = io.Copy(up, ch)
+		in := io.Reader(ch)
+		if input != nil {
+			var why string
+			if in, why = s.input(q, input, ch); why != "" {
+				refused.Store(&why)
+				up.Close()
+				return
+			}
+		}
+		res.Sent, _ = io.Copy(up, in)
 		up.CloseWrite()
 	})
 	var stdout, stderr int64
@@ -348,7 +371,10 @@ func (s *session) start(ch ssh.Channel, reqs <-chan *ssh.Request, r *ssh.Request
 	running.Go(func() {
 		output.Wait()
 		<-exited
-		if exit != nil {
+		if why := refused.Load(); why != nil {
+			res.Error = *why
+			fail(*why)
+		} else if exit != nil {
 			if exit.Type == "exit-status" && len(exit.Payload) == 4 {
 				res.Status = int(binary.BigEndian.Uint32(exit.Payload))
 			}
@@ -372,6 +398,26 @@ func (s *session) start(ch ssh.Channel, reqs <-chan *ssh.Request, r *ssh.Request
 	res.Received = stdout + stderr
 }
 
+// input asks the decider about q again, once its plugin has read enough of its input, r, to say what it is.
+// It returns the input, or why the server doesn't get it.
+func (s *session) input(q *decide.SSHOp, read func(io.Reader) (*decide.APIOp, io.Reader, error), r io.Reader) (io.Reader, string) {
+	api, in, err := read(r)
+	if err != nil {
+		s.log.Info("ssh", "request", q.Request, "command", q.Command, "decision", "deny", "reason", err.Error())
+		return nil, "brig: " + err.Error()
+	}
+	start := time.Now()
+	op, d, log := s.decide(q, api)
+	if !d.Allow {
+		log.Info("ssh input", "decision", "deny")
+		return nil, why(q, d.Reason)
+	}
+	log.Info("ssh input", "decision", "allow")
+	// What comes of it is the command's own result.
+	s.Decider.Done(op, decide.Result{Duration: decide.Since(start)})
+	return in, ""
+}
+
 // forward serves a direct-tcpip channel: a TCP connection from the server, as ssh -L and -W ask.
 func (s *session) forward(nc ssh.NewChannel) {
 	var to struct {
@@ -393,7 +439,7 @@ func (s *session) forward(nc ssh.NewChannel) {
 	}
 	to.Host, to.FromHost, to.FromPort = string(host), "127.0.0.1", 0
 	q := &decide.SSHOp{User: s.user, Request: decide.SSHForward, ToHost: to.Host, ToPort: uint16(to.Port)}
-	op, d, log := s.decide(q)
+	op, d, log := s.decide(q, &decide.APIOp{})
 	if !d.Allow {
 		log.Info("ssh", "decision", "deny")
 		nc.Reject(ssh.Prohibited, why(q, d.Reason))

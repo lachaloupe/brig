@@ -34,6 +34,7 @@ type Process struct {
 	name  string
 	hosts []policy.Host
 	signs bool
+	ssh   bool
 	env   []string
 
 	cmd *exec.Cmd
@@ -130,7 +131,7 @@ func (p *Process) hello(ctx context.Context) error {
 	if !nameRE.MatchString(info.Name) {
 		return fmt.Errorf("bad name %q", info.Name)
 	}
-	p.name, p.signs, p.env = info.Name, info.Sign, info.Env
+	p.name, p.signs, p.ssh, p.env = info.Name, info.Sign, info.SSH, info.Env
 	for _, s := range info.Hosts {
 		h, err := policy.ParseHost(s)
 		if err != nil {
@@ -265,6 +266,7 @@ func (p *Process) Close() {
 
 func (p *Process) Name() string { return p.name }
 func (p *Process) Signs() bool  { return p.signs }
+func (p *Process) SSH() bool    { return p.ssh }
 
 // Env are the variables it has for the sandbox.
 func (p *Process) Env() []string { return p.env }

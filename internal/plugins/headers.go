@@ -65,6 +65,7 @@ type Headers []Header
 
 func (Headers) Name() string { return "headers" }
 func (Headers) Signs() bool  { return true }
+func (Headers) SSH() bool    { return false }
 
 func (hs Headers) Matches(host string) bool {
 	for _, h := range hs {

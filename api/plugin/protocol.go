@@ -1,6 +1,6 @@
 // Package plugin is the protocol of plugins, the processes that know APIs and protocols for brig.
 //
-// A plugin says what an HTTP request is, for the decider (Classify): it may read some of the body first.
+// A plugin says what an HTTP request is, or an SSH command, for the decider (Classify): it may read some of the body first, or of the command's input.
 // It may also sign the requests to its hosts, with credentials that only it holds (Sign), and give the sandbox placeholders of them (Info.Env).
 //
 // The protocol is JSON, one message per line: brig calls on the plugin's stdin, and the plugin answers on its stdout, in any order.
@@ -64,6 +64,8 @@ type Info struct {
 	Hosts []string `json:"hosts"`
 	// Sign says the plugin signs the requests to its hosts.
 	Sign bool `json:"sign,omitempty"`
+	// SSH says the plugin knows SSH commands too, not only HTTP requests.
+	SSH bool `json:"ssh,omitempty"`
 	// Env are variables for the sandbox, NAME=VALUE, such as placeholder credentials for its tools.
 	Env []string `json:"env,omitempty"`
 }
@@ -75,12 +77,13 @@ type Request struct {
 	Header http.Header `json:"header"`
 }
 
-// Classify asks what a request is.
+// Classify asks what an HTTP request, or an SSH command, shell or subsystem, is.
 type Classify struct {
-	Host string   `json:"host"`
-	Port uint16   `json:"port"`
-	HTTP *Request `json:"http"`
-	// Body is the start of the request's body, as far as the plugin asked for it: nothing at first.
+	Host string        `json:"host"`
+	Port uint16        `json:"port"`
+	HTTP *Request      `json:"http,omitempty"`
+	SSH  *decide.SSHOp `json:"ssh,omitempty"`
+	// Body is the start of the request's body, or of the command's input, as far as the plugin asked for it: nothing at first.
 	Body []byte `json:"body,omitempty"`
 	// EOF says Body is all of it.
 	EOF bool `json:"eof,omitempty"`
@@ -93,7 +96,8 @@ type Classification struct {
 	Action   string `json:"action,omitempty"`
 	Resource string `json:"resource,omitempty"`
 	Data     any    `json:"data,omitempty"`
-	// More asks for more of the body, instead: brig asks again with it, and refuses the request if there is no more, or over 1 MiB.
+	// More asks for more of the body: brig asks again with it, and refuses the request if there is no more, or over 1 MiB.
+	// An SSH command's input only comes once it runs: brig asks the decider about what the plugin says at first, and, before the server gets any input, about what it says once it has enough.
 	More bool `json:"more,omitempty"`
 	// NoSign says the plugin doesn't sign this request, though it signs those to its host.
 	NoSign bool `json:"no_sign,omitempty"`

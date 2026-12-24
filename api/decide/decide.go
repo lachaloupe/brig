@@ -34,7 +34,7 @@ type Op struct {
 	// Port is the port the sandbox connects to; 0 for DNS.
 	Port uint16  `json:"port"`
 	HTTP *HTTPOp `json:"http,omitempty"`
-	// API is what an HTTP request is, as brig's plugins tell, and who signs it: its fields are empty if none does.
+	// API is what an HTTP or SSH request is, as brig's plugins tell, and who signs it: its fields are empty if none does.
 	API *APIOp `json:"api,omitempty"`
 	SSH *SSHOp `json:"ssh,omitempty"`
 }
@@ -57,7 +57,7 @@ type HTTPOp struct {
 	JSONError string          `json:"json_error,omitempty"`
 }
 
-// APIOp is an HTTP request as an operation of an API or a protocol that a plugin knows.
+// APIOp is a request as an operation of an API or a protocol that a plugin knows.
 type APIOp struct {
 	// Plugin is the name of the plugin that says what the operation is.
 	Plugin string `json:"plugin"`
