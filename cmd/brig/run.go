@@ -61,7 +61,12 @@ type RunArgs struct {
 	// Only a rule that names a single host lets brig connect to it at a local address.
 	AllowTCP []string
 
-	// File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up and connection it opens, with brig's decision.
+	// HTTP requests the sandbox may make: 'METHODS URL', where METHODS is a method, several separated by commas, or *, and URL scheme://host[:port][/path], with host as in --allow-tcp.
+	// In the path, * matches within a segment and ** across them; without one, any path matches.
+	// brig then checks each request to that host and port, and refuses the others.
+	AllowHTTP []string
+
+	// File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens and HTTP request it makes, with brig's decision.
 	Log string
 
 	// Format of the log: text or json (one object per line).
@@ -93,6 +98,13 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		}
 		rules.TCP = append(rules.TCP, r)
 	}
+	for _, a := range args.AllowHTTP {
+		r, err := policy.ParseHTTPRule(a)
+		if err != nil {
+			return err
+		}
+		rules.HTTP = append(rules.HTTP, r)
+	}
 	mounts, err := mount.ParseAll(args.Mount)
 	if err != nil {
 		return err
@@ -101,7 +113,11 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		tty = os.Stdin
 	}
-	env, err := setEnv(environ(tty != nil), args.Env)
+	env := environ(tty != nil)
+	if args.Net == NetTAP {
+		env = append(env, trustEnv()...)
+	}
+	env, err = setEnv(env, args.Env)
 	if err != nil {
 		return err
 	}
@@ -160,7 +176,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", len(rules.TCP), "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)

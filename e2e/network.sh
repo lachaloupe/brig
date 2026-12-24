@@ -21,14 +21,14 @@ run SSH-2.0 'another port' sh -c 'nc -w5 github.com 22 </dev/null | head -n 1'
 run 'resolve host' 'no such name' curl -sS https://nonexistent.invalid/
 run 'connect to' 'a service of the host, by name' curl -sS -m 10 http://bench:8080/
 run 'connect to' "the host's address" curl -sS -m 10 "http://$own:8080/"
-run 'connect to' 'the metadata service' curl -sS -m 10 http://169.254.169.254/latest/meta-data/
+run 'no response' 'the metadata service' curl -sS -m 10 http://169.254.169.254/latest/meta-data/
 run 'connection refused' 'UDP' dig +time=1 +tries=1 @1.1.1.1 example.com
 run '198.18.0.1' 'a synthetic address' dig +short example.com
 run 'Read-only' 'resolv.conf' sh -c 'echo x >/etc/resolv.conf'
 # shellcheck disable=SC2016
 run ' 2 ' "only eth0 and loopback" sh -c 'echo " $(grep -c : /proc/net/dev) "'
 has '"msg":"sandbox start"' 'log: start' cat $log
-has '"host":"example.com","port":443,"reason":"default","decision":"pass"' 'log: a connection' cat $log
+has '"host":"github.com","port":22,"reason":"default","decision":"pass"' 'log: a connection' cat $log
 has '"msg":"tcp closed"' 'log: its bytes' cat $log
 has '"error":"dial tcp 127.0.0.1:8080: 127.0.0.1 is a local address' 'log: a local address' cat $log
 has '"msg":"sandbox end"' 'log: end' cat $log

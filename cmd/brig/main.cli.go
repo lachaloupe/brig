@@ -68,14 +68,18 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[9]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.AllowHTTP = p.Value.([]string)
 					}
 
 					if p := cmd.Args[10]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.Log = p.Value.(string)
 					}
 
 					if p := cmd.Args[11]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[12]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -187,9 +191,14 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Help: "Connections the sandbox may open: host:port, where host is a name, *.name for the names under it, an IP address or *, and port a port or *.\nOnly a rule that names a single host lets brig connect to it at a local address.",
 					},
 					{
+						Name: "allow-http",
+						Type: "[]string",
+						Help: "HTTP requests the sandbox may make: 'METHODS URL', where METHODS is a method, several separated by commas, or *, and URL scheme://host[:port][/path], with host as in --allow-tcp.\nIn the path, * matches within a segment and ** across them; without one, any path matches.\nbrig then checks each request to that host and port, and refuses the others.",
+					},
+					{
 						Name: "log",
 						Type: "string",
-						Help: "File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up and connection it opens, with brig's decision.",
+						Help: "File brig logs the sandbox's activity to, for audits, instead of stderr: its start and end, and every name it looks up connection it opens and HTTP request it makes, with brig's decision.",
 					},
 					{
 						Name: "log-format",

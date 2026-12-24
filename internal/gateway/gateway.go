@@ -2,7 +2,7 @@
 //
 // The sandbox's address is GuestAddr, and its default route and DNS server are GatewayAddr.
 // The gateway answers each name with a synthetic address of its own, from Synthetic, so that a connection to that address says which name it is for, whatever its protocol.
-// For each name and TCP connection, by name (or by address, if the sandbox dialed one it didn't get from DNS) and port, the gateway asks its decider: a connection is then refused with a reset, or passed on as a plain TCP connection that brig dials.
+// For each name and TCP connection, by name (or by address, if the sandbox dialed one it didn't get from DNS) and port, the gateway asks its decider: a connection is then refused with a reset, passed on as a plain TCP connection that brig dials, or inspected: served by brig itself.
 // Other UDP than DNS, and anything else, goes nowhere.
 package gateway
 
@@ -66,7 +66,12 @@ type Config struct {
 	// Resolve looks a name up before the gateway gives it an address: Resolve.
 	// A name it doesn't find doesn't exist for the sandbox either.
 	Resolve func(ctx context.Context, name string) error
+	// Inspect serves the connections the decider has brig inspect, each until it ends or ctx does, by decide.Decision.Inspect.
+	Inspect map[string]Inspector
 }
+
+// Inspector serves conn, a connection from the sandbox to host on port.
+type Inspector func(ctx context.Context, conn net.Conn, host string, port uint16)
 
 // Gateway is a running gateway.
 type Gateway struct {
@@ -75,6 +80,7 @@ type Gateway struct {
 	log     *slog.Logger
 	dial    func(ctx context.Context, network, address string) (net.Conn, error)
 	resolve func(ctx context.Context, name string) error
+	inspect map[string]Inspector
 	names   *names
 	conns   limit
 	queries limit
@@ -137,6 +143,7 @@ func New(ep stack.LinkEndpoint, c Config) (*Gateway, error) {
 		log:     c.Log,
 		dial:    c.Dial,
 		resolve: c.Resolve,
+		inspect: c.Inspect,
 		names:   newNames(),
 		conns:   make(limit, maxConns),
 		queries: make(limit, maxQueries),
@@ -223,44 +230,71 @@ func (g *Gateway) connect(r *tcp.ForwarderRequest) {
 	host, port := g.target(r.ID().Local.Addr()), r.ID().Local.Port()
 	op, d := g.decider.Decide(g.ctx, decide.Op{Kind: decide.KindTCP, Host: host, Port: port})
 	log := g.log.With("op", op.ID, "host", host, "port", port, "reason", d.Reason)
+	inspect := g.inspect[d.Inspect]
 	if !d.Allow {
 		log.Info("tcp", "decision", "deny")
 		r.Complete(true)
 		return
 	}
-	log = log.With("decision", "pass")
-
 	start := time.Now()
-	fail := func(err string) {
+	fail := func(err error) {
 		log.Info("tcp", "error", err)
-		g.decider.Done(op, decide.Result{Duration: decide.Since(start), Error: err})
+		g.decider.Done(op, decide.Result{Duration: decide.Since(start), Error: err.Error()})
 		r.Complete(true)
 	}
+	if d.Inspect != "" && inspect == nil {
+		log = log.With("decision", "deny")
+		fail(errors.New("can't inspect " + d.Inspect))
+		return
+	}
+	if inspect != nil {
+		log = log.With("decision", d.Inspect)
+		conn, err := accept(r)
+		if err != nil {
+			fail(err)
+			return
+		}
+		defer conn.Close()
+		log.Info("tcp")
+		inspect(g.ctx, conn, host, port)
+		g.decider.Done(op, decide.Result{Duration: decide.Since(start)})
+		return
+	}
+	log = log.With("decision", "pass")
+
 	ctx := g.ctx
 	if d.Local {
 		ctx = WithLocal(ctx)
 	}
 	up, err := g.dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
-		fail(err.Error())
+		fail(err)
 		return
 	}
 	defer up.Close()
 
-	var wq waiter.Queue
-	ep, tcpErr := r.CreateEndpoint(&wq)
-	if tcpErr != nil {
-		fail(tcpErr.String())
+	down, err := accept(r)
+	if err != nil {
+		fail(err)
 		return
 	}
-	r.Complete(false)
-	down := gonet.NewTCPConn(&wq, ep)
 	defer down.Close()
 
 	log.Info("tcp")
 	sent, received := splice(g.ctx, down, up)
 	log.Info("tcp closed", "sent", sent, "received", received, "duration", time.Since(start).Round(time.Millisecond))
 	g.decider.Done(op, decide.Result{Sent: sent, Received: received, Duration: decide.Since(start)})
+}
+
+// accept answers the sandbox's SYN.
+func accept(r *tcp.ForwarderRequest) (net.Conn, error) {
+	var wq waiter.Queue
+	ep, err := r.CreateEndpoint(&wq)
+	if err != nil {
+		return nil, errors.New(err.String())
+	}
+	r.Complete(false)
+	return gonet.NewTCPConn(&wq, ep), nil
 }
 
 // splice copies between a and b until both directions end, one fails, or ctx ends.

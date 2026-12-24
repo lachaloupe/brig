@@ -57,6 +57,7 @@ func TestDecide(t *testing.T) {
 		p.AllowByDefault = true
 		if c.want == refused {
 			c.want = allowed
+			c.want.Inspect = map[uint16]string{443: decide.InspectHTTPS, 80: decide.InspectHTTP}[c.port]
 		}
 		if got, err := p.Decide(t.Context(), op); err != nil || got != c.want {
 			t.Errorf("%s:%d, allowed by default: %+v, %v, want %+v", c.host, c.port, got, err, c.want)

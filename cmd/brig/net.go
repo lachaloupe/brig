@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 
+	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/gateway"
 	"github.com/lachaloupe/brig/internal/policy"
+	"github.com/lachaloupe/brig/internal/proxy"
 	"github.com/lachaloupe/brig/internal/sandbox"
 )
 
@@ -22,6 +27,35 @@ const (
 
 func (Net) Strings() []string { return []string{string(NetNone), string(NetTAP)} }
 
+// trustPath is where the sandbox finds the certificates it trusts: its own CA's, then the host's.
+const trustPath = "/etc/ssl/certs/ca-certificates.crt"
+
+// trustEnv points the tools that keep certificates of their own at trustPath.
+func trustEnv() []string {
+	var env []string
+	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "AWS_CA_BUNDLE", "GIT_SSL_CAINFO", "PIP_CERT"} {
+		env = append(env, name+"="+trustPath)
+	}
+	return env
+}
+
+// hostRoots are where the host may keep the certificates it trusts.
+var hostRoots = []string{
+	"/etc/ssl/certs/ca-certificates.crt",
+	"/etc/pki/tls/certs/ca-bundle.crt",
+	"/etc/ssl/cert.pem",
+}
+
+// trust is the certificates the sandbox trusts: ca's, and the host's, for the connections that pass as they are.
+func trust(ca *proxy.CA) []byte {
+	for _, p := range hostRoots {
+		if roots, err := os.ReadFile(p); err == nil {
+			return bytes.Join([][]byte{ca.PEM(), roots}, []byte("\n"))
+		}
+	}
+	return ca.PEM()
+}
+
 // network gives c's sandbox a network, whose gateway lets through what d allows.
 // Close ends it, once the sandbox ended.
 func network(c *sandbox.Config, d *policy.Session, log *slog.Logger) (close func(), err error) {
@@ -29,17 +63,43 @@ func network(c *sandbox.Config, d *policy.Session, log *slog.Logger) (close func
 	if err := os.WriteFile(resolv, []byte("nameserver "+gateway.GatewayAddr.String()+"\n"), 0o644); err != nil {
 		return nil, err
 	}
+	ca, err := proxy.NewCA()
+	if err != nil {
+		return nil, err
+	}
+	certs := filepath.Join(c.Work, "ca-certificates.crt")
+	if err := os.WriteFile(certs, trust(ca), 0o644); err != nil {
+		return nil, err
+	}
+	http := &proxy.HTTP{CA: ca, Decider: d, Log: log, Dial: gateway.Dial}
+
 	netns := filepath.Join(c.Work, "netns")
 	link, closeTAP, err := gateway.NewLink(netns)
 	if err != nil {
 		return nil, err
 	}
-	g, err := gateway.New(link, gateway.Config{Decider: d, Log: log, Dial: gateway.Dial, Resolve: gateway.Resolve})
+	g, err := gateway.New(link, gateway.Config{
+		Decider: d,
+		Log:     log,
+		Dial:    gateway.Dial,
+		Resolve: gateway.Resolve,
+		Inspect: map[string]gateway.Inspector{
+			decide.InspectHTTP: func(ctx context.Context, conn net.Conn, host string, port uint16) {
+				http.Serve(ctx, conn, host, port, false)
+			},
+			decide.InspectHTTPS: func(ctx context.Context, conn net.Conn, host string, port uint16) {
+				http.Serve(ctx, conn, host, port, true)
+			},
+		},
+	})
 	if err != nil {
 		closeTAP()
 		return nil, err
 	}
 	c.NetNS = netns
-	c.Mounts = append(c.Mounts, sandbox.Mount{Source: resolv, Target: "/etc/resolv.conf", ReadOnly: true})
+	c.Mounts = append(c.Mounts,
+		sandbox.Mount{Source: resolv, Target: "/etc/resolv.conf", ReadOnly: true},
+		sandbox.Mount{Source: certs, Target: trustPath, ReadOnly: true},
+	)
 	return func() { g.Close(); closeTAP() }, nil
 }

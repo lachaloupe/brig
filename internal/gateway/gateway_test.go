@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -98,6 +99,9 @@ func newSandbox(t *testing.T, allowByDefault bool, tcp ...string) *sandbox {
 		Decider: policy.NewSession(s.recorder, "test"),
 		Log:     slog.New(slog.NewTextHandler(s.log, nil)),
 		Dial:    Dial,
+		Inspect: map[string]Inspector{decide.InspectHTTP: func(_ context.Context, conn net.Conn, host string, port uint16) {
+			fmt.Fprintf(conn, "inspected %s:%d", host, port)
+		}},
 		Resolve: func(_ context.Context, name string) error {
 			switch name {
 			case "nowhere.test":
@@ -462,5 +466,26 @@ func TestIsNear(t *testing.T) {
 		if got := isNear(netip.MustParseAddr(addr), interfaces); got != near {
 			t.Errorf("isNear(%s) = %v", addr, got)
 		}
+	}
+}
+
+func TestInspect(t *testing.T) {
+	s := newSandbox(t, true)
+	_, a := s.lookup(t, "example.com.", dnsmessage.TypeA)
+	conn, err := s.dial(t, a[0], 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if got, err := io.ReadAll(conn); err != nil || string(got) != "inspected example.com:80" {
+		t.Errorf("%q, %v", got, err)
+	}
+	// What brig can't inspect doesn't pass.
+	if conn, err := s.dial(t, a[0], 443); err == nil {
+		conn.Close()
+		t.Error("connected without an inspector")
+	}
+	if log := s.log.String(); !strings.Contains(log, "can't inspect https") {
+		t.Errorf("log: %s", log)
 	}
 }
