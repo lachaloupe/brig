@@ -193,6 +193,32 @@ func (b *builder) build() (*Image, error) {
 	return img, nil
 }
 
+// Sources are the paths in its context that a Dockerfile's COPY and ADD take, as it writes them.
+func Sources(dockerfile []byte) ([]string, error) {
+	ast, err := parser.Parse(bytes.NewReader(dockerfile))
+	if err != nil {
+		return nil, err
+	}
+	stages, _, err := instructions.Parse(ast.AST, nil)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, st := range stages {
+		for _, cmd := range st.Commands {
+			switch c := cmd.(type) {
+			case *instructions.CopyCommand:
+				if c.From == "" {
+					paths = append(paths, c.SourcePaths...)
+				}
+			case *instructions.AddCommand:
+				paths = append(paths, c.SourcePaths...)
+			}
+		}
+	}
+	return paths, nil
+}
+
 func (b *builder) dockerfile() ([]byte, error) {
 	if b.Dockerfile != "" {
 		return os.ReadFile(b.Dockerfile)

@@ -50,3 +50,10 @@ brig profile show tests        # the brig run it stands for
 - brig reads profiles in `~/.config/brig/profiles`, then `/etc/brig/profiles`, and mounts neither in a sandbox: a profile says what a sandbox may do.
   A sandbox may mount what its own profile keeps, but not another's, which may have tokens.
   It reads none in the directory it runs in, which a sandbox may write to.
+
+`brig install NAME` installs a profile in `~/.config/brig/profiles`, and its image's [recipe](images.md#from-a-dockerfile), if it has one, in `~/.config/brig/images`.
+
+- It takes `profiles/NAME.yaml` and `images/IMAGE/` from brig's repository, as of the release that runs, or from `--source`, or `$BRIG_SOURCE`: a directory, or an https URL, such as a commit's (`https://raw.githubusercontent.com/OWNER/REPO/COMMIT`).
+  From a URL, which lists no directory, a recipe is its Dockerfile, its `.dockerignore`, and the files that its `COPY` and `ADD` name, without wildcards, which aren't executable.
+- It shows the digests of what it installs, and replaces nothing that differs, such as a recipe with your changes, without `--force`.
+- A profile says what a sandbox may do: read it (`brig profile show NAME`), or install a commit's.

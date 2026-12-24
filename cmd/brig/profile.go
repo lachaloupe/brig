@@ -176,6 +176,17 @@ func profileValues(v any) ([]string, error) {
 	return nil, errors.New("want a string, an integer or a boolean, or a list of them")
 }
 
+// flag is the last value p gives to a flag, or empty.
+func (p *profile) flag(name string) string {
+	value := ""
+	for _, f := range p.Flags {
+		if v, ok := strings.CutPrefix(f, "--"+name+"="); ok {
+			value = v
+		}
+	}
+	return value
+}
+
 // makeState makes the directories of its state that p mounts.
 // A sandbox may have written there: a link of its making leads nowhere else.
 func (p *profile) makeState() error {

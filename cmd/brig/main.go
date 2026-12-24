@@ -29,6 +29,7 @@ var CLI = cli.Command{
 			{Name: "remove", Handler: RunImageRemove},
 			{Name: "prune", Handler: RunImagePrune},
 		}},
+		{Name: "install", Handler: RunInstall},
 		{Name: "profile", Help: "Shows the profiles, brig run's flags and commands by name.", Commands: []*cli.Command{
 			{Name: "list", Handler: RunProfileList},
 			{Name: "show", Handler: RunProfileShow},

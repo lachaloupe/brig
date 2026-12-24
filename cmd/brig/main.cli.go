@@ -682,6 +682,53 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 				},
 			},
 			{
+				Name: "install",
+				Path: "/install",
+				Help: "Installs a profile, and the recipe of its image, in brig's configuration.",
+				Invoke: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
+					s := InstallArgs{}
+
+					if p := cmd.Args[0]; p.Value != nil {
+						s.Name = p.Value.(string)
+					}
+
+					if p := cmd.Args[1]; p.Value != nil {
+						s.Source = p.Value.(string)
+					}
+
+					if p := cmd.Args[2]; p.Value != nil {
+						s.Force = p.Value.(bool)
+					}
+
+					if err := (RunInstall)(ctx, s); err != nil {
+						return ctx, err
+					}
+
+					ctx = context.WithValue(ctx, cli.Parent{}, "/install")
+					ctx = context.WithValue(ctx, cli.Args("/install"), s)
+					return ctx, nil
+				},
+				Args: []*cli.Arg{
+					{
+						Name:       "name",
+						Type:       "string",
+						Help:       "Name of the profile.",
+						Required:   true,
+						Positional: 1,
+					},
+					{
+						Name: "source",
+						Type: "string",
+						Help: "Directory or https URL to take profiles/NAME.yaml from, and images/IMAGE/, the recipe of its image: brig's repository by default, or $BRIG_SOURCE.",
+					},
+					{
+						Name: "force",
+						Type: "bool",
+						Help: "Replace a profile or a recipe that differs.",
+					},
+				},
+			},
+			{
 				Name: "profile",
 				Path: "/profile",
 				Help: "Shows the profiles, brig run's flags and commands by name.",

@@ -39,4 +39,17 @@ refused 'must not reach' 'where the states will be' env XDG_STATE_HOME=/tmp/stat
 mkdir -p /root/.local/state/brig/other/home
 refused 'must not reach' "another profile's state" brig run --mount /root/.local/state/brig/other/home echo
 refused 'none' 'a flag that brig run has not' brig run bad
+
+SRC=/tmp/src
+mkdir -p $SRC/profiles $SRC/images/tool
+printf 'command: [tool]\nimage: tool\nnet: none\n' >$SRC/profiles/tool.yaml
+printf 'FROM scratch\nCOPY tool /bin/\n' >$SRC/images/tool/Dockerfile
+echo a tool >$SRC/images/tool/tool
+has 'images/tool: installed' 'install' brig install --source $SRC tool
+has 'a tool' "its image's recipe" cat /root/.config/brig/images/tool/tool
+has 'images/tool: unchanged' 'install again' brig install --source $SRC tool
+echo mine >>/root/.config/brig/images/tool/tool
+refused '--force' 'install over a change' brig install --source $SRC tool
+ok 'install --force' brig install --source $SRC --force tool
+has '--image=tool' 'show it' brig profile show tool
 finish
