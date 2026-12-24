@@ -10,6 +10,7 @@ import (
 
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/proxy"
 	"github.com/lachaloupe/brig/internal/sandbox"
@@ -64,6 +65,7 @@ type netConfig struct {
 	Decider *policy.Session
 	Log     *slog.Logger
 	SSH     sshCredentials
+	Plugins plugins.Set
 	// ReadJSON has brig read the HTTP requests' bodies for the decider.
 	ReadJSON bool
 }
@@ -83,7 +85,7 @@ func network(c *sandbox.Config, n netConfig) (close func(), err error) {
 	if err := os.WriteFile(certs, trust(ca), 0o644); err != nil {
 		return nil, err
 	}
-	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, ReadJSON: n.ReadJSON}
+	http := &proxy.HTTP{CA: ca, Decider: n.Decider, Log: n.Log, Dial: gateway.Dial, Plugins: n.Plugins, ReadJSON: n.ReadJSON}
 
 	sshCA, err := proxy.NewSSHCA()
 	if err != nil {

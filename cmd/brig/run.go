@@ -13,6 +13,7 @@ import (
 
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/mount"
+	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/sandbox"
 	"github.com/lachaloupe/brig/internal/workdir"
@@ -77,6 +78,12 @@ type RunArgs struct {
 	// File of rules as expressions, in CEL, on each operation: the first rule about it decides, before --decider or the --allow-* rules.
 	//cli:path=file
 	Rules string
+
+	// Headers brig sets on the requests to a host, instead of the sandbox's, which never sees them: 'HOST NAME: VALUE', where HOST is a name or *.name, for HTTPS only, or http://HOST for plain HTTP too, and VALUE may have variables of brig's environment, such as 'api.github.com Authorization: Bearer $GITHUB_TOKEN'.
+	Header []string
+
+	// Plugins, that say what the requests are, for the decider, and sign the allowed ones with credentials of their own: PATH, or PATH@sha256:HEX for an executable of that digest only.
+	Plugin []string
 
 	// Private keys brig logs in to SSH servers with.
 	//cli:path=file
@@ -155,6 +162,17 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		decider, n.ReadJSON = e, e.UsesJSON()
 		usesSSH = usesSSH || e.UsesSSH()
 	}
+	if len(args.Header) > 0 {
+		var hs plugins.Headers
+		for _, a := range args.Header {
+			h, err := plugins.ParseHeader(a)
+			if err != nil {
+				return err
+			}
+			hs = append(hs, h)
+		}
+		n.Plugins = append(n.Plugins, hs)
+	}
 	// A decider may have brig inspect SSH, or not.
 	var noSSH error
 	if args.Net == NetTAP && (usesSSH || args.Decider != "") {
@@ -172,14 +190,6 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	var tty *os.File
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		tty = os.Stdin
-	}
-	env := environ(tty != nil)
-	if args.Net == NetTAP {
-		env = append(env, trustEnv()...)
-	}
-	env, err = setEnv(env, args.Env)
-	if err != nil {
-		return err
 	}
 	protected, err := protectedPaths(args, usesSSH)
 	if err != nil {
@@ -215,6 +225,24 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if mounts, err = mount.Pin(filepath.Join(work.Path, "mounts"), mounts, protected); err != nil {
 		return err
 	}
+	env := environ(tty != nil)
+	if args.Net == NetTAP {
+		env = append(env, trustEnv()...)
+	}
+	for _, spec := range args.Plugin {
+		p, err := plugins.Start(ctx, spec, log)
+		if err != nil {
+			return err
+		}
+		defer p.Close()
+		n.Plugins = append(n.Plugins, p)
+		if env, err = setEnv(env, p.Env()); err != nil {
+			return fmt.Errorf("plugin %s: %w", p.Name(), err)
+		}
+	}
+	if env, err = setEnv(env, args.Env); err != nil {
+		return err
+	}
 	c := sandbox.Config{
 		Runsc:    args.Runsc,
 		Work:     work.Path,
@@ -240,7 +268,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -284,6 +312,10 @@ func protectedPaths(args RunArgs, usesSSH bool) ([]string, error) {
 		return nil, err
 	}
 	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider}
+	for _, spec := range args.Plugin {
+		path, _, _ := plugins.SplitSpec(spec)
+		paths = append(paths, path)
+	}
 	if usesSSH {
 		paths = append(paths, args.SSHAgent)
 		paths = append(paths, args.SSHKey...)

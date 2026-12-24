@@ -34,7 +34,9 @@ type Op struct {
 	// Port is the port the sandbox connects to; 0 for DNS.
 	Port uint16  `json:"port"`
 	HTTP *HTTPOp `json:"http,omitempty"`
-	SSH  *SSHOp  `json:"ssh,omitempty"`
+	// API is what an HTTP request is, as brig's plugins tell, and who signs it: its fields are empty if none does.
+	API *APIOp `json:"api,omitempty"`
+	SSH *SSHOp `json:"ssh,omitempty"`
 }
 
 // HTTPOp is an HTTP request.
@@ -53,6 +55,23 @@ type HTTPOp struct {
 	// A body that brig can't give as JSON has JSONError say why instead: one over 1 MiB, that isn't JSON, or that servers may read in more than one way.
 	JSON      json.RawMessage `json:"json,omitempty"`
 	JSONError string          `json:"json_error,omitempty"`
+}
+
+// APIOp is an HTTP request as an operation of an API or a protocol that a plugin knows.
+type APIOp struct {
+	// Plugin is the name of the plugin that says what the operation is.
+	Plugin string `json:"plugin"`
+	// Service is the API's service, such as s3, and Region where it is, such as us-east-1.
+	Service string `json:"service"`
+	Region  string `json:"region"`
+	// Action is the operation's name, such as GetObject.
+	Action string `json:"action"`
+	// Resource is what the operation is on, such as arn:aws:s3:::bucket/key.
+	Resource string `json:"resource"`
+	// Data is anything else the plugin tells.
+	Data any `json:"data,omitempty"`
+	// Signer is the name of the plugin that signs the request with brig's credentials, if the decider allows it: empty, it goes as it is.
+	Signer string `json:"signer"`
 }
 
 // What an SSH client asks of a server.

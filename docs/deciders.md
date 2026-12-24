@@ -62,6 +62,8 @@ rules:
 - `local: true` lets brig connect to a local address for what the rule allows.
   On a connection brig inspects, each request needs it, not the connection.
 
+`op.api` is what a [plugin](plugins.md) says a request is, such as an API's `action` and `resource`; they are empty if none does.
+
 An expression that fails refuses the operation, and the log says why, since the sandbox may have made it fail:
 
 - start a `when` with the kind it is about, as `op.http` is there for `http` only, and `op.ssh` for `ssh`;

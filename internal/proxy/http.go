@@ -24,6 +24,7 @@ import (
 
 	"github.com/lachaloupe/brig/api/decide"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"golang.org/x/net/http/httpguts"
 )
@@ -40,6 +41,8 @@ type HTTP struct {
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Roots are the CAs brig trusts for the servers: the host's if nil.
 	Roots *x509.CertPool
+	// Plugins tell the decider what the requests are, and sign the allowed ones.
+	Plugins plugins.Set
 	// ReadJSON has brig read the requests' bodies, as JSON, for the decider.
 	ReadJSON bool
 
@@ -115,7 +118,7 @@ func (h *handler) serve(ctx context.Context, conn net.Conn) {
 	public, local := h.transport(false), h.transport(true)
 	defer public.CloseIdleConnections()
 	defer local.CloseIdleConnections()
-	h.public, h.local = h.reverse(public), h.reverse(local)
+	h.public, h.local = h.reverse(signing{public}), h.reverse(signing{local})
 
 	l := newOneConn(conn)
 	srv := &http.Server{
@@ -157,7 +160,7 @@ func (h *handler) transport(local bool) *http.Transport {
 	}
 }
 
-func (h *handler) reverse(t *http.Transport) *httputil.ReverseProxy {
+func (h *handler) reverse(t http.RoundTripper) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme = h.scheme
@@ -172,10 +175,42 @@ func (h *handler) reverse(t *http.Transport) *httputil.ReverseProxy {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			w.(*recorder).err = err
 			// Not the error, which may have the server's address.
-			http.Error(w, "brig: no response from "+h.authority, http.StatusBadGateway)
+			why := "no response from " + h.authority
+			if _, ok := errors.AsType[*signError](err); ok {
+				why = "can't sign this request"
+			}
+			http.Error(w, "brig: "+why, http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
+}
+
+// signature is who signs a request, and what the decider saw of it: the context of a request to sign has it.
+type signature struct {
+	signer plugins.Plugin
+	api    *decide.APIOp
+}
+
+type signatureKey struct{}
+
+type signError struct{ error }
+
+func (e *signError) Unwrap() error { return e.error }
+
+// signing signs the requests, as they go to the server.
+type signing struct{ http.RoundTripper }
+
+func (s signing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if sig, ok := r.Context().Value(signatureKey{}).(signature); ok {
+		r = r.Clone(r.Context())
+		if err := sig.signer.Sign(r.Context(), r, sig.api); err != nil {
+			if r.Body != nil {
+				r.Body.Close()
+			}
+			return nil, &signError{fmt.Errorf("%s: %w", sig.signer.Name(), err)}
+		}
+	}
+	return s.RoundTripper.RoundTrip(r)
 }
 
 // begin reports whether the connection still takes requests, and counts one more if so.
@@ -216,22 +251,35 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// As the decider and the server see it.
-	log = h.Log.With("method", r.Method, "url", h.scheme+"://"+h.authority+r.URL.RequestURI())
-
-	q := &decide.HTTPOp{Method: r.Method, Scheme: h.scheme, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: r.Header}
-	if h.ReadJSON && r.Body != http.NoBody {
+	url := h.scheme + "://" + h.authority + r.URL.RequestURI()
+	log = h.Log.With("method", r.Method, "url", url)
+	if (h.ReadJSON || len(h.Plugins) > 0) && r.Body != http.NoBody {
 		select {
 		case h.places() <- struct{}{}:
 			defer func() { <-h.places() }()
 		case <-r.Context().Done():
 			return
 		}
-		var err error
+	}
+	api, signer, err := h.Plugins.Classify(r, h.host, h.port, url)
+	if err != nil {
+		refuse(http.StatusBadRequest, err.Error())
+		return
+	}
+	if api.Plugin != "" {
+		log = log.With("plugin", api.Plugin, "service", api.Service, "action", api.Action, "resource", api.Resource)
+	}
+	if signer != nil {
+		log = log.With("signer", api.Signer)
+	}
+
+	q := &decide.HTTPOp{Method: r.Method, Scheme: h.scheme, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, Header: r.Header}
+	if h.ReadJSON {
 		if q.JSON, err = readJSON(r); err != nil {
 			q.JSONError = err.Error()
 		}
 	}
-	op, d := h.Decider.Decide(r.Context(), decide.Op{Kind: decide.KindHTTP, Host: h.host, Port: h.port, HTTP: q})
+	op, d := h.Decider.Decide(r.Context(), decide.Op{Kind: decide.KindHTTP, Host: h.host, Port: h.port, HTTP: q, API: api})
 	log = log.With("op", op.ID)
 	if !d.Allow {
 		log.Info("http", "decision", "deny", "reason", d.Reason, "status", http.StatusForbidden)
@@ -239,6 +287,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if signer != nil {
+		r = r.WithContext(context.WithValue(r.Context(), signatureKey{}, signature{signer, api}))
+	}
 	rec := &recorder{ResponseWriter: w}
 	if r.Body != http.NoBody {
 		r.Body = &countBody{r.Body, &rec.sent}
@@ -281,8 +332,9 @@ var overrideRE = regexp.MustCompile(`(?i)^X[-_](HTTP[-_]Method([-_]Override)?|Me
 
 // clean has the decider and the server see the same request, or returns why they may not.
 func clean(r *http.Request) error {
-	if r.Method == http.MethodConnect {
-		return errors.New("CONNECT is not allowed")
+	// CONNECT asks for another server, and TRACE for the request back, with brig's credentials.
+	if r.Method == http.MethodConnect || r.Method == http.MethodTrace {
+		return errors.New(r.Method + " is not allowed")
 	}
 	for _, header := range []http.Header{r.Header, r.Trailer} {
 		for name := range header {

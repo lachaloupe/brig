@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	"github.com/lachaloupe/brig/api/decide"
+	"github.com/lachaloupe/brig/api/plugin"
 	"github.com/lachaloupe/brig/internal/gateway"
+	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 )
 
@@ -280,6 +283,52 @@ func TestOp(t *testing.T) {
 	}
 }
 
+// signer is a plugin that signs requests with what it said they are, or fails to.
+type signer struct{ classify, sign error }
+
+func (signer) Name() string        { return "signer" }
+func (signer) Matches(string) bool { return true }
+func (signer) Signs() bool         { return true }
+
+func (s signer) Classify(_ context.Context, c *plugin.Classify) (*plugin.Classification, error) {
+	return &plugin.Classification{Action: c.HTTP.Method + " " + c.HTTP.URL}, s.classify
+}
+
+func (s signer) Sign(_ context.Context, r *http.Request, api *decide.APIOp) error {
+	r.Header.Set("Authorization", "signed "+api.Action)
+	return s.sign
+}
+
+func TestSigner(t *testing.T) {
+	s := newSandbox(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Header.Get("Authorization"))
+	}, "GET https://example.com/a")
+	s.ops = make(chan decide.Op, 10)
+	for _, c := range []struct {
+		signer signer
+		path   string
+		status int
+		want   string
+	}{
+		{signer{}, "/%61?q", 200, "signed GET https://example.com/a?q"},
+		{signer{}, "/b", 403, "not allowed"},
+		{signer{classify: errors.New("no idea")}, "/a", 400, "brig: signer: no idea"},
+		// Its error may have something of its credentials.
+		{signer{sign: errors.New("no key")}, "/a", 502, "brig: can't sign this request\n"},
+	} {
+		s.proxy.Plugins = plugins.Set{c.signer}
+		if status, got := s.get(t, "GET", "https://example.com"+c.path, "Authorization", "sandbox"); status != c.status || !strings.HasPrefix(strings.TrimPrefix(got, "brig: GET https://example.com/b is "), c.want) {
+			t.Errorf("%+v %s: %d %q", c.signer, c.path, status, got)
+		}
+	}
+	if op := <-s.ops; op.API == nil || op.API.Plugin != "signer" || op.API.Signer != "signer" || op.API.Action != "GET https://example.com/a?q" {
+		t.Errorf("op: %+v", op.API)
+	}
+	if log := s.log.String(); !strings.Contains(log, "signer: no key") || !strings.Contains(log, "signer=signer") {
+		t.Errorf("log: %s", log)
+	}
+}
+
 func TestPlain(t *testing.T) {
 	s := newSandbox(t, echo, "GET http://example.com")
 	if status, got := s.get(t, "GET", "http://example.com/a"); status != 200 || got != "HTTP/1.1 GET /a host=example.com" {
@@ -302,6 +351,7 @@ func TestRaw(t *testing.T) {
 		"CONNECT evil.test:443 HTTP/1.1\r\nHost: evil.test:443":            "421",
 		"CONNECT example.com:80 HTTP/1.1\r\nHost: example.com:80":          "400",
 		"CONNECT /x HTTP/1.1\r\nHost: example.com":                         "400",
+		"TRACE / HTTP/1.1\r\nHost: example.com":                            "400",
 		"OPTIONS * HTTP/1.1\r\nHost: example.com":                          "400",
 		"GET example.com:x HTTP/1.1\r\nHost: example.com":                  "400",
 		"GET / HTTP/1.1\r\nHost: user@example.com":                         "400",

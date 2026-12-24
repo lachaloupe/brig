@@ -83,6 +83,19 @@ Through a forward to an SSH server, as `ssh -J` asks, brig sees nothing of what 
 
 `--rules FILE` decides before these rules, with expressions on anything brig knows of an operation, such as a request's JSON body: see [deciders](deciders.md).
 
+## Credentials
+
+`--header 'HOST NAME: VALUE'`, once or more, sets a header on the requests to a host that brig allows, instead of the sandbox's, which never sees it:
+
+```sh
+brig run --header 'api.github.com Authorization: Bearer $GITHUB_TOKEN'
+```
+
+`VALUE` may have variables of brig's environment: name one, in quotes, rather than write a credential that other users of the host see in brig's arguments.
+The header goes over HTTPS only, or, for `http://HOST`, over plain HTTP too, and to any port of the host.
+A server that repeats a request's headers in its response gives the sandbox the credential.
+Other credentials take a [plugin](plugins.md).
+
 ## Certificates
 
 Every sandbox has its own CAs, for HTTPS and for SSH, made when it starts, whose keys exist only in brig's memory.
