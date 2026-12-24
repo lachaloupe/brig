@@ -104,30 +104,34 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 					}
 
 					if p := cmd.Args[18]; p.Value != nil {
-						s.Plugin = p.Value.([]string)
+						s.Grants = p.Value.(string)
 					}
 
 					if p := cmd.Args[19]; p.Value != nil {
-						s.SSHKey = p.Value.([]string)
+						s.Plugin = p.Value.([]string)
 					}
 
 					if p := cmd.Args[20]; p.Value != nil {
-						s.SSHAgent = p.Value.(string)
+						s.SSHKey = p.Value.([]string)
 					}
 
 					if p := cmd.Args[21]; p.Value != nil {
-						s.SSHKnownHosts = p.Value.([]string)
+						s.SSHAgent = p.Value.(string)
 					}
 
 					if p := cmd.Args[22]; p.Value != nil {
-						s.Log = p.Value.(string)
+						s.SSHKnownHosts = p.Value.([]string)
 					}
 
 					if p := cmd.Args[23]; p.Value != nil {
-						s.LogFormat = p.Value.(LogFormat)
+						s.Log = p.Value.(string)
 					}
 
 					if p := cmd.Args[24]; p.Value != nil {
+						s.LogFormat = p.Value.(LogFormat)
+					}
+
+					if p := cmd.Args[25]; p.Value != nil {
 						s.Debug = p.Value.(string)
 					}
 
@@ -288,6 +292,17 @@ func invokeCLI(ctx context.Context, args []string) ([]*cli.Command, error) {
 						Name: "actions",
 						Type: "[]string",
 						Help: "Files of actions: what the sandbox may ask brig to do by name, with arguments, at http://brig.internal/ (and as MCP tools, at /mcp), which brig does with its own credentials.",
+						Labels: map[string][]string{
+							"path": {
+								"file",
+							},
+						},
+						Validate: cli.PathValidate,
+					},
+					{
+						Name: "grants",
+						Type: "string",
+						Help: "File of grants: which actions the sandbox may call, with what arguments, for how long, how many times; without it, every one.\nbrig reads it again when it changes.",
 						Labels: map[string][]string{
 							"path": {
 								"file",

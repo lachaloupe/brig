@@ -121,6 +121,19 @@ actions:
 	}
 }
 
+func TestGranted(t *testing.T) {
+	s, _, _ := newServer(t, `actions: {a: {ssh: {to: a@b, argv: [c]}}, b: {ssh: {to: a@b, argv: [c]}}}`)
+	s.Granted = func(name string) bool { return name == "a" }
+	if got := toJSON(s.list("x")); !strings.Contains(got, `"name":"a"`) || strings.Contains(got, `"name":"b"`) {
+		t.Errorf("%s", got)
+	}
+	// One that isn't granted is as one that isn't there, whatever its arguments.
+	_, none := send(s, "POST", "/actions/none", `{"x":1}`)
+	if status, got := send(s, "POST", "/actions/b", `{"x":1}`); status != 404 || got != none {
+		t.Errorf("not granted: %d %s", status, got)
+	}
+}
+
 func TestMCP(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ok" {

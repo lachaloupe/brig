@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,6 +23,8 @@ type Server struct {
 	Runner  *Runner
 	Decider *policy.Session
 	Log     *slog.Logger
+	// Granted, if there is one, says whether the sandbox sees an action now.
+	Granted func(name string) bool
 
 	once    sync.Once
 	serving chan struct{}
@@ -62,15 +65,24 @@ func (s *Server) help(w http.ResponseWriter, _ *http.Request) {
 For example: curl -sS http://brig.internal/actions/NAME -d '{"param": "value"}'
 
 `)
-	for _, name := range s.Actions.Names() {
+	for _, name := range s.names() {
 		fmt.Fprintf(w, "%s: %s\n", name, s.Actions[name].Description)
 	}
+}
+
+// names are the actions the sandbox sees.
+func (s *Server) names() []string {
+	names := s.Actions.Names()
+	if s.Granted != nil {
+		names = slices.DeleteFunc(names, func(name string) bool { return !s.Granted(name) })
+	}
+	return names
 }
 
 // list is the actions, with their schemas as the field schema.
 func (s *Server) list(schema string) []map[string]any {
 	list := []map[string]any{}
-	for _, name := range s.Actions.Names() {
+	for _, name := range s.names() {
 		a := s.Actions[name]
 		list = append(list, map[string]any{"name": name, "description": a.Description, schema: a.Schema()})
 	}
@@ -108,9 +120,10 @@ func (e *refusal) Error() string { return e.msg }
 // call calls the action name with args, if the decider allows it.
 func (s *Server) call(ctx context.Context, name string, args map[string]any) (*Result, error) {
 	a, ok := s.Actions[name]
-	if !ok {
-		s.Log.Info("action", "action", fmt.Sprintf("%.100s", name), "decision", "deny", "reason", "no such action")
-		return nil, &refusal{http.StatusNotFound, "no such action"}
+	// One that the sandbox doesn't see says nothing of itself.
+	if !ok || !slices.Contains(s.names(), name) {
+		s.Log.Info("action", "action", fmt.Sprintf("%.100s", name), "decision", "deny", "reason", "no such action, or no grant")
+		return nil, &refusal{http.StatusNotFound, "no such action, or no grant for it now"}
 	}
 	if args == nil {
 		args = map[string]any{}

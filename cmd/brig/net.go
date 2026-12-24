@@ -75,6 +75,8 @@ type netConfig struct {
 	Sockets gateway.Sockets
 	Vault   *vault.Vault
 	Actions action.Set
+	// Granted says whether the sandbox sees an action, if not all.
+	Granted func(name string) bool
 	// ReadJSON has brig read the HTTP requests' bodies for the decider.
 	ReadJSON bool
 }
@@ -93,6 +95,7 @@ func (n netConfig) actions(proxied *proxy.SSH) gateway.Inspector {
 		Actions: n.Actions,
 		Decider: n.Decider,
 		Log:     n.Log,
+		Granted: n.Granted,
 		Runner: &action.Runner{
 			SSH: func(ctx context.Context, user, host string, port uint16) (*ssh.Client, error) {
 				return proxied.Connect(gateway.WithLocal(ctx), user, host, port)

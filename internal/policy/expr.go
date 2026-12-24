@@ -75,8 +75,9 @@ func LoadExpr(path string, next decide.Decider) (*Expr, error) {
 	return e, nil
 }
 
-func parseExpr(b []byte, next decide.Decider) (*Expr, error) {
-	env, err := cel.NewEnv(
+// newEnv is what expressions on op have.
+func newEnv() (*cel.Env, error) {
+	return cel.NewEnv(
 		cel.Variable("op", cel.DynType),
 		cel.CrossTypeNumericComparisons(true),
 		cel.OptionalTypes(),
@@ -84,6 +85,10 @@ func parseExpr(b []byte, next decide.Decider) (*Expr, error) {
 		ext.Lists(),
 		ext.Sets(),
 	)
+}
+
+func parseExpr(b []byte, next decide.Decider) (*Expr, error) {
+	env, err := newEnv()
 	if err != nil {
 		return nil, err
 	}

@@ -75,6 +75,42 @@ When brig can't do it, brig's log says why, not the answer.
 The `--allow-*` rules and `--default` allow every action, as declared.
 Rules as expressions and [deciders](deciders.md) may decide otherwise, on `op.action.name` and `op.action.args`.
 
+## Grants
+
+`--grants FILE` says which actions the sandbox may call, with what arguments, for how long, and how many times; without it, every one.
+
+```yaml
+grants:
+  - name: install tools
+    actions: [install]
+    args: {packages: [curl, jq]}
+    for: 1h
+    times: 3
+  - name: inspect web1 today
+    actions: ["system-*"]
+    until: 2027-01-01T00:00:00Z
+  - name: restart web1, but not its database
+    actions: [restart]
+    args: {host: web1}
+    when: op.action.args.service != "db"
+```
+
+- `actions` are names, where `*` matches any characters, `?` one, and `[a-z]` one of those.
+- `args` are the values that an argument may have: one, or a list; an array must have some items, and each be one of them.
+  An argument that isn't given doesn't match.
+- `when` is an expression on `op`, as in the [rules](deciders.md).
+- `for` lasts from when brig first reads the grant, `until` is when it ends, and `times` is how many calls it allows.
+  A call counts even if it fails, as it may have done some of its work.
+  brig counts by the grant's name, for each `brig run`: a grant whose terms you change keeps its count, and its start, and one with a new name starts again.
+
+The first grant that isn't over and allows a call counts it; the rules and the decider still decide on it after.
+The sandbox sees only the actions of grants that aren't over.
+
+brig reads the file again when it changes, so that you can grant, extend or revoke while the sandbox runs.
+A file that brig can't read refuses every action: replace it whole, with a rename, as most editors do, rather than write in it.
+
+## The log
+
 The log has each call, with its arguments and what it does:
 
 ```

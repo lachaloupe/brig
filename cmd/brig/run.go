@@ -100,6 +100,11 @@ type RunArgs struct {
 	//cli:path=file
 	Actions []string
 
+	// File of grants: which actions the sandbox may call, with what arguments, for how long, how many times; without it, every one.
+	// brig reads it again when it changes.
+	//cli:path=file
+	Grants string
+
 	// Plugins, that say what the requests are, for the decider, and sign the allowed ones with credentials of their own: PATH, or PATH@sha256:HEX for an executable of that digest only.
 	Plugin []string
 
@@ -214,6 +219,16 @@ func run(ctx context.Context, args RunArgs) (err error) {
 	if len(n.Actions) > 0 && args.Net != NetTAP {
 		return errors.New("--actions wants --net tap")
 	}
+	if args.Grants != "" {
+		if len(n.Actions) == 0 {
+			return errors.New("--grants is for --actions")
+		}
+		g, err := policy.LoadGrants(args.Grants, decider)
+		if err != nil {
+			return err
+		}
+		decider, n.Granted = g, g.Granted
+	}
 	for _, a := range n.Actions {
 		usesSSH = usesSSH || a.SSH != nil
 	}
@@ -317,7 +332,7 @@ func run(ctx context.Context, args RunArgs) (err error) {
 		defer closeNetwork()
 	}
 
-	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
+	log.Info("sandbox start", "command", args.Command, "net", args.Net, "default", args.Default, "tcp", args.AllowTCP, "http", args.AllowHTTP, "ssh", args.AllowSSH, "rules", args.Rules, "decider", args.Decider, "plugins", n.Plugins.Names(), "actions", n.Actions.Names(), "grants", args.Grants, "sockets", args.Socket, "oauth", args.Oauth, "mounts", args.Mount)
 	start := time.Now()
 	err = sandbox.Run(ctx, c)
 	log.Info("sandbox end", "status", status(err), "duration", time.Since(start).Round(time.Millisecond), "error", err)
@@ -360,7 +375,7 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault}
+	paths := []string{workdir.Base, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants}
 	for _, spec := range args.Plugin {
 		path, _, _ := plugins.SplitSpec(spec)
 		paths = append(paths, path)
