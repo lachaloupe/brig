@@ -1,6 +1,6 @@
 // Package workdir gives each brig a directory for its working files: its sandboxes' bundles, and what it mounts for them.
 //
-// The directories are in Base, which only root reaches: a sandbox that reached them could change a bundle before runsc reads it.
+// The directories are in Base, which only brig's user reaches: a sandbox that reached them could change a bundle before runsc reads it.
 // A brig holds a lock on its own as long as it lives, so that the next brig removes those of brigs that died.
 package workdir
 
@@ -13,13 +13,57 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
+	"github.com/lachaloupe/brig/internal/userns"
 	"golang.org/x/sys/unix"
 )
 
-// Base is where the directories are.
-const Base = "/run/brig"
+// rootBase is Base for root.
+const rootBase = "/run/brig"
+
+// DataDir is where brig keeps what it can't do without, its images: $XDG_DATA_HOME/brig, or ~/.local/share/brig.
+func DataDir() (string, error) {
+	dir := os.Getenv("XDG_DATA_HOME")
+	if !filepath.IsAbs(dir) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(dir, "brig"), nil
+}
+
+// Base is where the directories are: /run/brig, or, in brig's own user namespace, a directory in DataDir, where New mounts a file system that only this brig sees.
+func Base() (string, error) {
+	if !userns.Entered() {
+		return rootBase, nil
+	}
+	dir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	base := filepath.Join(dir, "run")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", err
+	}
+	// Without links, as the kernel names the mounts in it, which Remove looks for.
+	return filepath.EvalSymlinks(base)
+}
+
+// mountOwn mounts a tmpfs on base, once: it ends with brig, or if the user removes DataDir, which has the images that sandboxes run on.
+var mountOwn = sync.OnceValue(func() error {
+	base, err := Base()
+	if err != nil {
+		return err
+	}
+	if err := unix.Mount("tmpfs", base, "tmpfs", unix.MS_NODEV|unix.MS_NOSUID, "mode=700"); err != nil {
+		return fmt.Errorf("mount %s: %w", base, err)
+	}
+	return nil
+})
 
 const (
 	// lockName is the file, in Base, that a brig locks while it makes or removes directories.
@@ -38,7 +82,16 @@ type Dir struct {
 
 // New removes the directories of the brigs that died, and makes a new one.
 func New() (*Dir, error) {
-	return newIn(Base)
+	base, err := Base()
+	if err != nil {
+		return nil, err
+	}
+	if userns.Entered() {
+		if err := mountOwn(); err != nil {
+			return nil, err
+		}
+	}
+	return newIn(base)
 }
 
 func newIn(base string) (*Dir, error) {
@@ -154,6 +207,13 @@ func (d *Dir) Close() error {
 
 // Remove unmounts what is mounted at path and in it, then removes path: never what a mount holds, as it leaves path if anything is still mounted there.
 func Remove(path string) error {
+	path, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	mounts, err := mountsIn(path)
 	if err != nil {
 		return err
@@ -171,7 +231,39 @@ func Remove(path string) error {
 	if len(mounts) > 0 {
 		return fmt.Errorf("%s: still mounted", mounts[0])
 	}
+	// What a mount holds may be the user's own files: this doesn't rely on the mounts' names.
+	if err := oneMount(path); err != nil {
+		return err
+	}
 	return os.RemoveAll(path)
+}
+
+// oneMount is an error if anything in path is on another mount than path.
+func oneMount(path string) error {
+	var own unix.Statx_t
+	return filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			// What a process that ends removes itself.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var st unix.Statx_t
+		if err := unix.Statx(unix.AT_FDCWD, p, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_MNT_ID, &st); errors.Is(err, unix.ENOENT) && p != path {
+			return nil
+		} else if err != nil {
+			return &fs.PathError{Op: "statx", Path: p, Err: err}
+		}
+		if p == path {
+			own = st
+		}
+		// Before Linux 5.8, which has no mount's ID, only another file system tells.
+		if st.Mnt_id != own.Mnt_id || st.Mask&unix.STATX_MNT_ID == 0 && (st.Dev_major != own.Dev_major || st.Dev_minor != own.Dev_minor) {
+			return fmt.Errorf("%s: still mounted", p)
+		}
+		return nil
+	})
 }
 
 // mountsIn are the mount points at path and in it, in the order they were mounted.

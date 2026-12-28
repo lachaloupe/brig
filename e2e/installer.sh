@@ -34,6 +34,40 @@ ok 'nothing else' test ! -e /opt/a/README
 has 'runsc is there already' 'again: it keeps runsc' install_to /opt/a
 has 'tell it --runsc /opt/a/runsc' 'it says where runsc is' install_to /opt/a
 
+mkdir -p /etc/apparmor.d/abi
+touch /etc/apparmor.d/abi/4.0
+script 'loaded $*' /usr/local/bin/apparmor_parser
+chmod +x /usr/local/bin/apparmor_parser
+ln -s /opt /srv/link
+if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
+	has 'loaded -r /etc/apparmor.d/opt.a.brig' "AppArmor's profile" install_to /srv/link/a
+	ok 'for the brig it installed, without links' grep -q '^profile opt.a.brig "/opt/a/brig" flags=(unconfined) {' /etc/apparmor.d/opt.a.brig
+	has 'opt.c.brig' 'another brig' install_to /opt/c
+	ok 'whose profile is its own' test -e /etc/apparmor.d/opt.a.brig
+	mkdir -p /opt/d && chown nobody /opt/d
+	has 'others than root may write' "no profile in a user's directory" install_to /opt/d
+	mkdir -p /opt/u/bin && chown nobody /opt/u
+	has 'others than root may write' "nor in a directory of root's there" install_to /opt/u/bin
+	mkdir -p /opt/g && chmod g+w /opt/g
+	has 'others than root may write' "nor in a group's" install_to /opt/g
+	mv /etc/apparmor.d/opt.c.brig /etc/apparmor.d/mine
+	has '/etc/apparmor.d/mine is' "nor a second one" install_to /opt/c
+	ok 'which it does not make' test ! -e /etc/apparmor.d/opt.c.brig
+	for header in '/opt/c/brig flags=(unconfined) {' 'profile /opt/c/brig {' 'profile mine "/opt/c/brig" flags=(unconfined) {'; do
+		echo "$header" >/etc/apparmor.d/mine
+		has '/etc/apparmor.d/mine is' "with $header" install_to /opt/c
+	done
+	printf 'profile other /bin/other {\n  /opt/c/brig rix,\n}\n' >/etc/apparmor.d/mine
+	has 'loaded -r /etc/apparmor.d/opt.c.brig' "one that another's profile only names" install_to /opt/c
+	mkdir /etc/apparmor.d/opt.e.brig /etc/apparmor.d/opt.e.brig/profile
+	has "can't write /etc/apparmor.d/opt.e.brig" 'a profile it cannot write' install_to /opt/e
+	has 'done' 'which does not stop it' install_to /opt/e
+	printf '#!/bin/sh\nexit 1\n' >/usr/local/bin/apparmor_parser
+	has 'done' 'a profile that does not load' install_to /opt/a
+else
+	ok 'no profile without AppArmor' sh -c 'install_to /opt/a && ! ls /etc/apparmor.d/*.brig'
+fi
+
 ok 'to a relative directory' sh -c 'cd /tmp && install_to there && /tmp/there/brig'
 
 echo changed >>$R/brig_linux_$arch.tar.gz

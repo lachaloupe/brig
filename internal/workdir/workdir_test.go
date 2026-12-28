@@ -102,3 +102,36 @@ func TestUnescape(t *testing.T) {
 		}
 	}
 }
+
+func TestOneMount(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := oneMount(dir); err != nil {
+		t.Error(err)
+	}
+	// Where something is always mounted, such as /dev/pts.
+	if err := oneMount("/dev"); err == nil {
+		t.Error("/dev: one mount")
+	}
+}
+
+func TestRemoveLink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.MkdirAll(filepath.Join(real, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Remove(filepath.Join(dir, "link", "run")); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(real, "run")); err == nil {
+		t.Error("it is still there")
+	}
+}

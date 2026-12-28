@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lachaloupe/brig/internal/userns"
 	"github.com/moby/patternmatcher"
 	"golang.org/x/sys/unix"
 )
@@ -247,7 +248,7 @@ func (c *copier) entry(src *os.Root, name, p string, dst *os.Root) error {
 			return err
 		}
 		o, _ := c.meta(fi)
-		return dst.Lchown(name, o.uid, o.gid)
+		return userns.Chowned(dst.Lchown(name, o.uid, o.gid), o.uid, o.gid)
 	}
 	return fmt.Errorf("%s: neither a file, a directory nor a link", p)
 }
@@ -274,7 +275,7 @@ func (c *copier) dir(src *os.Root, name, p string, dst *os.Root, fi fs.FileInfo)
 		return err
 	}
 	if err := dst.Lchown(name, o.uid, o.gid); err != nil {
-		return err
+		return userns.Chowned(err, o.uid, o.gid)
 	}
 	if err := dst.Chmod(name, mode); err != nil {
 		return err
@@ -318,7 +319,7 @@ func (c *copier) file(in *os.File, p string, dst *os.Root, name string) error {
 	}
 	o, mode := c.meta(fi)
 	if err := dst.Lchown(name, o.uid, o.gid); err != nil {
-		return err
+		return userns.Chowned(err, o.uid, o.gid)
 	}
 	// After the content and the owner, which clear setuid and setgid.
 	if err := dst.Chmod(name, mode); err != nil {
@@ -432,7 +433,7 @@ func (c *copier) write(name, content, dest string) error {
 		mode = *c.mode
 	}
 	if err := f.Chown(o.uid, o.gid); err != nil {
-		return err
+		return userns.Chowned(err, o.uid, o.gid)
 	}
 	return f.Chmod(mode)
 }

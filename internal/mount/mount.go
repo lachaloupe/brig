@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lachaloupe/brig/internal/sandbox"
+	"github.com/lachaloupe/brig/internal/userns"
 	"golang.org/x/sys/unix"
 )
 
@@ -87,7 +88,7 @@ func Check(path string, protected []string) error {
 	return nil
 }
 
-// ancestors are path, with its links resolved, and the directories it is in, its own first, as far as they exist.
+// ancestors are path, with its links resolved, and the directories it is in, its own first, as far as they exist and brig may see them.
 func ancestors(path string) ([]fs.FileInfo, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -99,7 +100,8 @@ func ancestors(path string) ([]fs.FileInfo, error) {
 			path = real
 			break
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		// What the user who runs brig may not reach, nor may the sandbox: only the directories above it matter.
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
 			return nil, err
 		}
 		path = filepath.Dir(path)
@@ -198,6 +200,10 @@ func pin(m sandbox.Mount, target string, protected, untrusted []string) error {
 		return err
 	}
 	if err := unix.Mount(self, target, "", unix.MS_BIND, ""); err != nil {
+		if userns.Rootless() && errors.Is(err, unix.EINVAL) {
+			// The kernel doesn't let a user see what a mount hides.
+			return errors.New("something is mounted in it, which only root can leave out: mount folders in it that hold no mount")
+		}
 		return err
 	}
 	// Nor does it get what is mounted in the source later.
@@ -218,7 +224,8 @@ func CheckOwn(paths, untrusted []string) error {
 			continue
 		}
 		_, through, err := walk(path, untrusted)
-		if err != nil {
+		// Where the user who runs brig may not go, nor may a sandbox.
+		if err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 		if through {
@@ -229,6 +236,7 @@ func CheckOwn(paths, untrusted []string) error {
 }
 
 // walk is path with its links resolved, as far as it exists, and whether it goes through one of untrusted: it follows no link there.
+// With an error, through is as far as brig may see.
 func walk(path string, untrusted []string) (real string, through bool, err error) {
 	if path, err = filepath.Abs(path); err != nil {
 		return "", false, err
@@ -255,7 +263,7 @@ func walk(path string, untrusted []string) (real string, through bool, err error
 			return filepath.Join(append([]string{next}, names...)...), through, nil
 		}
 		if err != nil {
-			return "", false, err
+			return "", through, err
 		}
 		if fi.Mode()&fs.ModeSymlink == 0 {
 			real, through = next, through || contains(writable, fi)

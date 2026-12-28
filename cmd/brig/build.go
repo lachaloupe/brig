@@ -5,16 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lachaloupe/brig/internal/image"
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/sandbox"
+	"github.com/lachaloupe/brig/internal/userns"
 	"github.com/lachaloupe/brig/internal/workdir"
 	"github.com/lachaloupe/cli"
 )
@@ -79,6 +82,9 @@ type BuildArgs struct {
 
 // RunBuild builds an image from a Dockerfile, whose RUN steps run in sandboxes, on a network that leads only to brig.
 func RunBuild(ctx context.Context, args BuildArgs) (err error) {
+	if err := userns.Enter(); err != nil {
+		return err
+	}
 	rules, err := parseRules(args.Default, args.AllowTCP, args.AllowHTTP, nil)
 	if err != nil {
 		return err
@@ -198,14 +204,30 @@ func (r stepRunner) run(ctx context.Context, step image.Step) error {
 	return err
 }
 
+// hostConfig is the host's directory of configDirs.
+const hostConfig = "/etc/brig"
+
 // configDirs are where the operator's files for brig are: the user's, then the host's.
 func configDirs() ([]string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}
-	return []string{filepath.Join(dir, "brig"), "/etc/brig"}, nil
+	return []string{filepath.Join(dir, "brig"), hostConfig}, nil
 }
+
+// notHere says that err, of the profile at path in one of configDirs, is that brig has none there.
+// Without root, brig may not be let in the host's directory: it says so on w, once, and goes on.
+// A profile that is there, but that it can't read, is an error: what it names must not run without its rules.
+func notHere(err error, path string, w io.Writer) bool {
+	if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrPermission) && strings.HasPrefix(path, hostConfig+"/") {
+		sayUnreadable.Do(func() { fmt.Fprintf(w, "brig: it goes on without the host's configuration: %v\n", err) })
+		return true
+	}
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+var sayUnreadable sync.Once
 
 // findRecipe is the directory of name's recipe, in images/ in the first of configDirs that has it, or empty if none does.
 func findRecipe(name string) (string, error) {
@@ -220,7 +242,7 @@ func findRecipe(name string) (string, error) {
 		dir = filepath.Join(dir, "images", name)
 		if _, err := os.Stat(filepath.Join(dir, "Dockerfile")); err == nil {
 			return dir, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
 	}
@@ -230,6 +252,14 @@ func findRecipe(name string) (string, error) {
 // resolveImage is the image name, for brig run: its recipe's, built again as far as it changed, with r; or one brig built; or a registry's.
 func resolveImage(ctx context.Context, images *image.Store, name string, r stepRunner) (*image.Image, error) {
 	dir, err := findRecipe(name)
+	if pe, ok := errors.AsType[*fs.PathError](err); ok && errors.Is(err, fs.ErrPermission) && strings.HasPrefix(pe.Path, hostConfig+"/") {
+		if img, berr := images.Built(name); berr != nil || img != nil {
+			fmt.Fprintf(r.Out, "brig: image %s: the one you built, as the host's recipe, if any, can't be read: %v\n", name, err)
+			return img, berr
+		}
+		// Not a registry's instead, which anyone may have made.
+		return nil, fmt.Errorf("image %s: the host may have a recipe for it: %w: name a registry's in full, such as docker.io/library/%s", name, err, name)
+	}
 	if err != nil {
 		return nil, err
 	}

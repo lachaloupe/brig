@@ -16,8 +16,37 @@ The flags after the command are its own: `brig run sh -c 'echo hi'`.
 - On a terminal, the command gets a terminal of the sandbox's own, which brig connects to the caller's as it is: the command can send the caller's any escape sequence, as over SSH.
 - The sandbox ends with brig, even if brig is killed.
 
-brig runs as root, as `runsc` needs, and the sandboxes' network needs `ip` (iproute2).
-Its working files, such as the sandboxes' runsc bundles, are in `/run/brig`, which only root reaches; the next brig removes those of a brig that died.
+The sandboxes' network needs `ip` (iproute2).
+brig's working files, such as the sandboxes' runsc bundles, are in memory, on `~/.local/share/brig/run`, where only that brig sees them.
+Root's are in `/run/brig`, which only root reaches, and the next brig removes those of a brig that died.
+
+## Without root
+
+Run brig as yourself: it is root in a user namespace of its own, and has only your rights outside.
+Its configuration, images and logins are yours, in your home, and what the sandbox's root writes in a mount is yours too.
+
+- It needs `newuidmap` (the package `uidmap`, or `shadow-utils`), and IDs for you in `/etc/subuid` and `/etc/subgid`, which most distributions give each user.
+  The files of the sandbox's other users have these IDs on the host.
+- Where AppArmor refuses user namespaces to programs it doesn't know, as on Ubuntu, brig needs a profile, which `install.sh` makes if it runs as root or with sudo.
+  For a brig elsewhere, load one such as this with `apparmor_parser -r`, from `/etc/apparmor.d/usr.local.bin.brig` for the next boots too, and only one for each path:
+
+  ```
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile usr.local.bin.brig /usr/local/bin/brig flags=(unconfined) {
+    userns,
+    @{exec_path} mr,
+  }
+  ```
+
+  Whoever may write to that path may then use user namespaces from any program.
+- A mount can't be a folder that something is mounted in, as brig can't leave it out.
+- The host's `/etc/brig` counts only if you may read it.
+- The root filesystem is an image: a `--rootfs` with other users' files, root's too, may not work.
+
+`sudo brig` runs as root instead, for mounts and sockets that only root reaches.
+Its configuration, images and logins are then root's.
 
 ## Sandboxes that start sandboxes
 

@@ -8,15 +8,18 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/lachaloupe/brig/internal/userns"
 	"github.com/lachaloupe/cli"
 )
 
 //go:generate go tool cligen
 
 var CLI = cli.Command{
-	// A terminal that closes ends brig as an interrupt does, after it cleans up.
+	// A terminal that closes ends brig as an interrupt does, after it cleans up, unless nohup has it go on.
 	Context: func(ctx context.Context) context.Context {
-		ctx, _ = signal.NotifyContext(ctx, syscall.SIGHUP)
+		if !signal.Ignored(syscall.SIGHUP) {
+			ctx, _ = signal.NotifyContext(ctx, syscall.SIGHUP)
+		}
 		return ctx
 	},
 	Help: "Runs coding agents in gVisor sandboxes.",
@@ -40,6 +43,10 @@ var CLI = cli.Command{
 }
 
 func main() {
+	if err := userns.Stage(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 	// A write to a stdout or stderr that is a pipe its reader closed, such as brig run ... | head, fails rather than kills brig, which then cleans up after its sandbox.
 	// A handler, not SIGPIPE ignored, which runsc would inherit.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)

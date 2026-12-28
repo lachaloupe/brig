@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lachaloupe/brig/internal/userns"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,7 +64,7 @@ func makeDir(root *os.File, p string, o owner) (*os.Root, error) {
 	if err := parent.Chmod(base, 0o755); err != nil {
 		return nil, err
 	}
-	if err := parent.Lchown(base, o.uid, o.gid); err != nil {
+	if err := userns.Chowned(parent.Lchown(base, o.uid, o.gid), o.uid, o.gid); err != nil {
 		return nil, err
 	}
 	return rootAt(root, p)

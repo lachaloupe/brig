@@ -181,7 +181,7 @@ func Run(ctx context.Context, c Config) (err error) {
 	var cons *console
 	if c.TTY != nil {
 		// runsc crashes at the sandbox's start when it uses the caller's terminal: brig takes the terminal's master from it, and copies it.
-		if cons, err = listenConsole(filepath.Join(bundle, "console.sock")); err != nil {
+		if cons, err = listenConsole(bundle); err != nil {
 			return err
 		}
 		defer cons.Close()

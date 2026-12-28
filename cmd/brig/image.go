@@ -8,10 +8,15 @@ import (
 	"time"
 
 	"github.com/lachaloupe/brig/internal/image"
+	"github.com/lachaloupe/brig/internal/userns"
 	"github.com/lachaloupe/cli"
 )
 
 func openImages(exclusive bool) (*image.Store, error) {
+	// Layers have files of other users than root.
+	if err := userns.Enter(); err != nil {
+		return nil, err
+	}
 	dir, err := image.DefaultDir()
 	if err != nil {
 		return nil, err

@@ -28,7 +28,8 @@ The CLI is built with [lachaloupe/cli](https://github.com/lachaloupe/cli): each 
 - `internal/mount`: the host's files in a sandbox.
 - `internal/release`: how releases are signed.
 - `internal/upgrade`: how brig gets them.
-- `internal/workdir`: brig's working files, in `/run/brig`.
+- `internal/userns`: runs brig without root.
+- `internal/workdir`: brig's working files.
 - `e2e/`: end-to-end checks, run by `make e2e`.
 
 ## Releases

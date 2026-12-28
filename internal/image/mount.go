@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lachaloupe/brig/internal/userns"
 	"golang.org/x/sys/unix"
 )
 
@@ -73,7 +74,13 @@ func newRoot(dir string) (string, error) {
 
 // overlay mounts an overlayfs at root, with its relative paths in from: they are shorter, as they must fit in a page, and from may have a : or a comma.
 func overlay(root, from, lower, upper, work string) error {
-	options := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work + ",redirect_dir=off,index=off,metacopy=off"
+	options := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work + ",index=off,metacopy=off"
+	if userns.Rootless() {
+		// The attributes that a user may set; overlayfs then takes no redirect_dir=off, which nofollow is stricter than.
+		options += ",userxattr,redirect_dir=nofollow"
+	} else {
+		options += ",redirect_dir=off"
+	}
 	if len(options) >= os.Getpagesize() {
 		return errors.New("too many layers for overlayfs")
 	}

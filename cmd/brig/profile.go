@@ -52,7 +52,7 @@ func findProfile(name string) (*profile, error) {
 	for _, dir := range dirs {
 		path := filepath.Join(dir, "profiles", name+".yaml")
 		b, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		if err != nil && notHere(err, path, os.Stderr) {
 			continue
 		}
 		if err != nil {
@@ -243,6 +243,10 @@ func runProfile(ctx context.Context, args []string) (ran bool, err error) {
 	}
 	p, err := findProfile(args[0])
 	if err == nil && p == nil && profiles.Has(args[0]) {
+		// The host's may have rules that brig's own doesn't.
+		if _, err := os.Lstat(filepath.Join(hostConfig, "profiles", args[0]+".yaml")); errors.Is(err, fs.ErrPermission) {
+			return true, fmt.Errorf("the host may have a profile %s: %w: brig install %s installs brig's own for you", args[0], err, args[0])
+		}
 		stderr := cli.Stderr(ctx)
 		fmt.Fprintf(stderr, "brig: no profile %s yet: installing it from %s\n", args[0], source(""))
 		if err := install(ctx, InstallArgs{Name: args[0]}, stderr); err != nil {

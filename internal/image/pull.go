@@ -19,6 +19,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/lachaloupe/brig/internal/userns"
 )
 
 // platform is the host's, which images must be for.
@@ -100,9 +101,25 @@ func (s *Store) pull(ctx context.Context, r name.Reference, progress io.Writer) 
 	return img, s.save(s.pullPath(r), img)
 }
 
+// keychain is Docker's configuration.
+// Without root, brig goes on without credentials if it can't get them: a helper runs in brig's user namespace, where a desktop's keyring, for one, refuses it.
+type keychain struct {
+	authn.Keychain
+	progress io.Writer
+}
+
+func (k keychain) Resolve(r authn.Resource) (authn.Authenticator, error) {
+	a, err := k.Keychain.Resolve(r)
+	if err != nil && userns.Rootless() {
+		fmt.Fprintf(k.progress, "no credentials for %s: %v\n", r.RegistryStr(), err)
+		return authn.Anonymous, nil
+	}
+	return a, err
+}
+
 func (s *Store) pullImage(ctx context.Context, r name.Reference, progress io.Writer) (*Image, error) {
 	fmt.Fprintf(progress, "pull %s\n", r.Name())
-	from, err := remote.Image(r, remote.WithContext(ctx), remote.WithPlatform(platform), remote.WithAuthFromKeychain(authn.DefaultKeychain))
+	from, err := remote.Image(r, remote.WithContext(ctx), remote.WithPlatform(platform), remote.WithAuthFromKeychain(keychain{authn.DefaultKeychain, progress}))
 	if err != nil {
 		return nil, err
 	}

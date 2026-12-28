@@ -24,6 +24,7 @@ import (
 	"github.com/lachaloupe/brig/internal/release"
 	"github.com/lachaloupe/brig/internal/upgrade"
 	"github.com/lachaloupe/cli"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -130,6 +131,9 @@ func (u step) do(ctx context.Context, r *upgrade.Release, check bool, w io.Write
 		fmt.Fprintf(w, "%s: %s, which it would upgrade to %s\n", u.what, from, u.to)
 		return nil
 	}
+	if err := writable(u.dir); err != nil {
+		return fmt.Errorf("%s: %w: upgrade as who may write there, such as with sudo", u.dir, err)
+	}
 	b, err := r.Download(ctx, u.archive)
 	if err != nil {
 		return err
@@ -203,6 +207,23 @@ func replaceFile(path string, content []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
+// writable is why brig can't write in dir, or make it.
+func writable(dir string) error {
+	err := unix.Access(dir, unix.W_OK)
+	if errors.Is(err, unix.ENOENT) && dir != filepath.Dir(dir) {
+		return writable(filepath.Dir(dir))
+	}
+	return err
+}
+
+// upgradeCommand is what upgrades this brig, for its user.
+func upgradeCommand() string {
+	if exe, err := os.Executable(); err == nil && writable(filepath.Dir(exe)) != nil {
+		return "sudo brig upgrade"
+	}
+	return "brig upgrade"
+}
+
 // newerRelease looks for a release newer than this one, once a day, and only for a release's brig on a terminal, unless $BRIG_NO_UPDATE_CHECK is set.
 // The function it returns says on w if it found one: it doesn't wait for the answer.
 func newerRelease(ctx context.Context, w io.Writer) (say func()) {
@@ -234,7 +255,7 @@ func checkRelease(ctx context.Context, stamp string, w io.Writer) (say func()) {
 		select {
 		case tag := <-latest:
 			if upgrade.Newer(tag, cli.Version) {
-				fmt.Fprintf(w, "brig: %s is out, and this is %s: brig upgrade installs it (BRIG_NO_UPDATE_CHECK=1 stops these checks)\n", tag, cli.Version)
+				fmt.Fprintf(w, "brig: %s is out, and this is %s: %s installs it (BRIG_NO_UPDATE_CHECK=1 stops these checks)\n", tag, cli.Version, upgradeCommand())
 			}
 			// Without the file, the next brig run asks again.
 			// A new one: a link there, of who isn't root perhaps, has brig change nothing else.

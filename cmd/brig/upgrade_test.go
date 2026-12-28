@@ -143,3 +143,13 @@ func TestCheckRelease(t *testing.T) {
 	// Not in a test, whose stderr is no terminal.
 	newerRelease(context.Background(), nil)()
 }
+
+func TestWritable(t *testing.T) {
+	dir := t.TempDir()
+	if err := writable(filepath.Join(dir, "a", "b")); err != nil {
+		t.Error(err)
+	}
+	if err := writable("/proc/none/x"); err == nil {
+		t.Error("/proc: writable")
+	}
+}

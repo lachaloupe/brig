@@ -21,12 +21,15 @@ brig image prune             # the layers no image has
   A tag may name another image by then; `alpine@sha256:...` is always the same one.
 - brig checks each layer against the image's digest and its own, whatever the registry sends.
 - It logs in to a registry with the credentials of Docker's configuration (`~/.docker/config.json`), if it has some, and its credential helpers, or else of Podman's (`auth.json`).
+  [Without root](sandboxes.md#without-root), a helper that uses a desktop's keyring may not work: brig then goes on without credentials.
   It reaches it over HTTPS only, unless the registry is on this host.
 - It leaves out the image's devices and pipes, and ignores its user, working directory, command, entry point, ports and volumes: `brig run`'s command line says what runs.
 - Images are pulled by brig, on the host: they aren't held to the sandbox's rules.
-- It keeps images in `~/.local/share/brig`, or `$XDG_DATA_HOME/brig`, which only root reaches, and mounts in no sandbox: each layer once, as a directory, whichever images have it.
+- It keeps images in `~/.local/share/brig`, or `$XDG_DATA_HOME/brig`, which only you reach, and mounts in no sandbox: each layer once, as a directory, whichever images have it.
   It mounts them with the host's overlayfs, which the store itself must not be on, as in a container without a volume.
   The sandbox never changes them.
+  Root and a user can't share a store.
+- [Without root](sandboxes.md#without-root), an image can't have files of users beyond the IDs that `/etc/subuid` and `/etc/subgid` give you.
 
 ## From a Dockerfile
 

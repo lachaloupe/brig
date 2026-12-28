@@ -16,19 +16,27 @@ import (
 // console receives the master end of the sandbox's terminal from runsc, on a Unix socket.
 type console struct {
 	path string
+	dir  *os.File
 	ln   *net.UnixListener
 }
 
-func listenConsole(path string) (*console, error) {
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+// listenConsole makes the socket in dir, and names it by brig's descriptor of dir: a socket's path can't be long, and dir's may be.
+func listenConsole(dir string) (*console, error) {
+	d, err := os.Open(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &console{path: path, ln: ln}, nil
+	path := fmt.Sprintf("/proc/%d/fd/%d/console.sock", os.Getpid(), d.Fd())
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		d.Close()
+		return nil, err
+	}
+	return &console{path: path, dir: d, ln: ln}, nil
 }
 
 func (c *console) Close() error {
-	return c.ln.Close()
+	return errors.Join(c.ln.Close(), c.dir.Close())
 }
 
 // receive waits for runsc to send the terminal's master.

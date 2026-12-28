@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
+	"github.com/lachaloupe/brig/internal/workdir"
 	"golang.org/x/sys/unix"
 )
 
@@ -47,17 +49,7 @@ type Image struct {
 var ErrInUse = errors.New("the images are in use, by a sandbox or another command")
 
 // DefaultDir is where brig keeps images: $XDG_DATA_HOME/brig, or ~/.local/share/brig.
-func DefaultDir() (string, error) {
-	dir := os.Getenv("XDG_DATA_HOME")
-	if !filepath.IsAbs(dir) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(home, ".local", "share")
-	}
-	return filepath.Join(dir, "brig"), nil
-}
+func DefaultDir() (string, error) { return workdir.DataDir() }
 
 // Open opens the store in dir, which it makes if it doesn't exist, until Close.
 // Others may use it at the same time, unless exclusive is set, which Prune wants: Open then fails with ErrInUse if one does.
@@ -65,6 +57,12 @@ func Open(dir string, exclusive bool) (*Store, error) {
 	// Only root reaches it: the layers have the setuid files of the images.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
+	}
+	// Root and a user mark what a layer hides in other ways: one would misread the other's.
+	if fi, err := os.Stat(dir); err != nil {
+		return nil, err
+	} else if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return nil, fmt.Errorf("%s: another user's images: run brig as that user, or set $XDG_DATA_HOME", dir)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err

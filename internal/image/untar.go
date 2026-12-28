@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lachaloupe/brig/internal/userns"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,6 +25,8 @@ const (
 	whiteoutMeta = ".wh..wh."
 
 	opaqueXattr = "trusted.overlay.opaque"
+	// userOpaqueXattr is overlayfs's without root.
+	userOpaqueXattr = "user.overlay.opaque"
 )
 
 // untar writes the layer that r reads, an OCI image's, in root, as overlayfs takes it, or, with an owner, an archive like any other, whose files are all the owner's.
@@ -117,7 +120,7 @@ func extract(r io.Reader, h *tar.Header, root *os.Root) error {
 		if err := root.Symlink(h.Linkname, h.Name); err != nil {
 			return err
 		}
-		return root.Lchown(h.Name, h.Uid, h.Gid)
+		return userns.Chowned(root.Lchown(h.Name, h.Uid, h.Gid), h.Uid, h.Gid)
 	case tar.TypeLink:
 		return root.Link(clean(h.Linkname), h.Name)
 	case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
@@ -166,7 +169,7 @@ func mkdirAll(root *os.Root, p string) error {
 // setMeta gives f the owner, the mode and the attributes of h.
 func setMeta(f *os.File, h *tar.Header) error {
 	if err := f.Chown(h.Uid, h.Gid); err != nil {
-		return err
+		return userns.Chowned(err, h.Uid, h.Gid)
 	}
 	// After the owner, whose change clears setuid and setgid.
 	if err := f.Chmod(h.FileInfo().Mode()); err != nil {
@@ -175,7 +178,7 @@ func setMeta(f *os.File, h *tar.Header) error {
 	for k, v := range h.PAXRecords {
 		name, ok := strings.CutPrefix(k, "SCHILY.xattr.")
 		// Not overlayfs's own, nor the host's security modules'.
-		if !ok || name != "security.capability" && !strings.HasPrefix(name, "user.") {
+		if !ok || strings.HasPrefix(name, "user.overlay.") || name != "security.capability" && !strings.HasPrefix(name, "user.") {
 			continue
 		}
 		if err := unix.Fsetxattr(int(f.Fd()), name, []byte(v), 0); err != nil && !errors.Is(err, unix.ENOTSUP) {
@@ -226,5 +229,9 @@ func setOpaque(root *os.Root, dir string) error {
 		return err
 	}
 	defer d.Close()
-	return unix.Fsetxattr(int(d.Fd()), opaqueXattr, []byte("y"), 0)
+	name := opaqueXattr
+	if userns.Rootless() {
+		name = userOpaqueXattr
+	}
+	return unix.Fsetxattr(int(d.Fd()), name, []byte("y"), 0)
 }

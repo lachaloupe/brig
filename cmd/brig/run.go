@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/lachaloupe/brig/internal/plugins"
 	"github.com/lachaloupe/brig/internal/policy"
 	"github.com/lachaloupe/brig/internal/sandbox"
+	"github.com/lachaloupe/brig/internal/userns"
 	"github.com/lachaloupe/brig/internal/vault"
 	"github.com/lachaloupe/brig/internal/workdir"
 	"github.com/lachaloupe/cli"
@@ -148,6 +150,9 @@ type RunArgs struct {
 
 // RunRun runs a command in a new sandbox and exits with its exit status.
 func RunRun(ctx context.Context, args RunArgs) error {
+	if err := userns.Enter(); err != nil {
+		return err
+	}
 	if ran, err := runProfile(ctx, args.Command); ran || err != nil {
 		return err
 	}
@@ -575,8 +580,13 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
 		podman = append(podman, filepath.Join(dir, "containers"))
 	}
-	paths := append(configs, workdir.Base, images, docker, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants)
+	base, err := workdir.Base()
+	if err != nil {
+		return nil, err
+	}
+	paths := append(configs, base, images, docker, "/proc", "/sys", exe, args.Runsc, args.Debug, args.Log, args.Rules, args.Decider, args.Vault, args.Grants)
 	paths = append(paths, podman...)
+	paths = append(paths, sudoerPaths(os.Getenv("SUDO_UID"))...)
 	for _, spec := range args.Plugin {
 		path, _, _ := plugins.SplitSpec(spec)
 		paths = append(paths, path)
@@ -591,6 +601,20 @@ func protectedPaths(args RunArgs, usesSSH bool, sockets gateway.Sockets) ([]stri
 		paths = append(paths, args.SSHKnownHosts...)
 	}
 	return paths, nil
+}
+
+// sudoerPaths are brig's directories in the home of the user uid, who runs brig with sudo, but also without, even if they aren't there yet: a sandbox could make them.
+// sudo doesn't say where the user's XDG variables have them.
+func sudoerPaths(uid string) []string {
+	u, err := user.LookupId(uid)
+	if err != nil || os.Geteuid() != 0 || userns.Rootless() {
+		return nil
+	}
+	var paths []string
+	for _, dir := range []string{".config", ".local/share", ".local/state"} {
+		paths = append(paths, filepath.Join(u.HomeDir, dir, "brig"))
+	}
+	return paths
 }
 
 // Default is what becomes of what no rule names.
