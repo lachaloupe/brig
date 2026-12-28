@@ -116,6 +116,10 @@ has 'one' 'then as it is' run r cat /r
 ok 'with nothing to say' sh -c "run r cat /r 2>&1 | grep -x one"
 printf 'FROM %s\nRUN echo two >/r\n' $A >$R/Dockerfile
 has 'two' 'built again when it changes' run r cat /r
+printf 'FROM %s\nRUN echo three >/r\n' $A >$R/Dockerfile
+# shellcheck disable=SC2016
+has 'got typed' 'built on a terminal, whose input the sandbox then gets' sh -c '(sleep 8; echo typed) | script -qec "run r sh -c \"read -r x; echo got \\\$x\"" /dev/null'
+printf 'FROM %s\nRUN echo two >/r\n' $A >$R/Dockerfile
 ok 'brig build of a recipe' brig build r
 refused 'no recipe' 'brig build of none' brig build none
 refused 'must not reach' 'a mount of the recipes' brig run --mount /root/.config true

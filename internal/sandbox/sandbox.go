@@ -189,9 +189,31 @@ func Run(ctx context.Context, c Config) (err error) {
 	}
 
 	cmd := exec.CommandContext(ctx, c.Runsc, append(args, c.ID)...)
-	cmd.Stderr = writerViaPipe(c.Stderr)
+	var relays []*relay
+	viaPipe := func(w io.Writer) (io.Writer, error) {
+		if !copied(w) {
+			return w, nil
+		}
+		r, err := newRelay(w, killDelay)
+		if err != nil {
+			return nil, err
+		}
+		relays = append(relays, r)
+		return r.in, nil
+	}
+	defer func() {
+		for _, r := range relays {
+			r.in.Close()
+		}
+	}()
+	if cmd.Stderr, err = viaPipe(c.Stderr); err != nil {
+		return err
+	}
 	if cons == nil {
-		cmd.Stdin, cmd.Stdout = readerViaPipe(c.Stdin), writerViaPipe(c.Stdout)
+		cmd.Stdin = readerViaPipe(c.Stdin)
+		if cmd.Stdout, err = viaPipe(c.Stdout); err != nil {
+			return err
+		}
 		if sameFile(c.Stdout, c.Stderr) {
 			// One pipe, as with 2>&1, so that what the command writes stays in order.
 			cmd.Stderr = cmd.Stdout
@@ -211,6 +233,11 @@ func Run(ctx context.Context, c Config) (err error) {
 		err = waitConsole(cmd, cons, c)
 	} else {
 		err = cmd.Wait()
+	}
+	for _, r := range relays {
+		if rerr := r.finish(ctx); err == nil {
+			err = rerr
+		}
 	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 && ctx.Err() == nil {
 		return &ExitError{Code: exit.ExitCode()}

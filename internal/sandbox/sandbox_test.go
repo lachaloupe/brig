@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,6 +50,11 @@ func fakeRunsc(do string, args []string) int {
 	case "copy":
 		io.Copy(os.Stdout, os.Stdin)
 		fmt.Fprintln(os.Stderr, "copied")
+	case "nonblock":
+		if unix.SetNonblock(1, true) != nil || unix.SetNonblock(2, true) != nil {
+			return 1
+		}
+		fmt.Println("said")
 	case "fail":
 		return 3
 	case "sleep":
@@ -287,6 +293,29 @@ func TestRunTerminal(t *testing.T) {
 	checkRemoved(t, c)
 }
 
+// What runsc does to its output's file, it doesn't do to the caller's terminal, such as when an image is built before the sandbox runs.
+func TestRunOutputTerminal(t *testing.T) {
+	c := config(t, "nonblock")
+	master, slave, err := openPTY()
+	if err != nil {
+		t.Skip(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	fd := slave.Fd()
+	c.Stdin, c.Stdout, c.Stderr = strings.NewReader(""), slave, slave
+	if err := Run(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0); err != nil || flags&unix.O_NONBLOCK != 0 {
+		t.Errorf("the terminal is non-blocking: %#o, %v", flags, err)
+	}
+	b := make([]byte, 64)
+	if n, err := master.Read(b); err != nil || !strings.Contains(string(b[:n]), "said") {
+		t.Errorf("got %q, %v", b[:n], err)
+	}
+}
+
 // runsc that ends without sending a terminal, or that sends anything else, fails the run, which doesn't wait for it.
 func TestRunNoTerminal(t *testing.T) {
 	_, slave, err := openPTY()
@@ -321,5 +350,83 @@ func TestStatus(t *testing.T) {
 		if got := Status(err); got != want {
 			t.Errorf("Status(%v) = %d, want %d", err, got, want)
 		}
+	}
+}
+
+// slowWriter is a terminal that is paused until resume is closed.
+type slowWriter struct {
+	resume chan struct{}
+	bytes.Buffer
+}
+
+func (w *slowWriter) Write(b []byte) (int, error) {
+	<-w.resume
+	return w.Buffer.Write(b)
+}
+
+func TestRelay(t *testing.T) {
+	const delay = 20 * time.Millisecond
+	start := func(w io.Writer) *relay {
+		r, err := newRelay(w, delay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.in.WriteString("said")
+		return r
+	}
+
+	paused := &slowWriter{resume: make(chan struct{})}
+	time.AfterFunc(10*delay, func() { close(paused.resume) })
+	if err := start(paused).finish(t.Context()); err != nil || paused.String() != "said" {
+		t.Errorf("paused: got %q, %v", paused.String(), err)
+	}
+
+	// One that is slow, and between two writes when the delay ends.
+	r, err := newRelay(io.Discard, delay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := unix.Dup(int(r.in.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for range 20 {
+			unix.Write(other, []byte("x"))
+			time.Sleep(delay / 4)
+		}
+		unix.Close(other)
+	}()
+	if err := r.finish(t.Context()); err != nil {
+		t.Errorf("slow: got %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stuck := &slowWriter{resume: make(chan struct{})}
+	defer close(stuck.resume)
+	r = start(stuck)
+	time.AfterFunc(2*delay, cancel)
+	if err := r.finish(ctx); err != exec.ErrWaitDelay {
+		t.Errorf("interrupted: got %v", err)
+	}
+
+	// A process that outlives runsc has the pipe.
+	r = start(io.Discard)
+	fd, err := unix.Dup(int(r.in.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if err := r.finish(t.Context()); err != exec.ErrWaitDelay {
+		t.Errorf("held: got %v", err)
+	}
+
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer full.Close()
+	if err := start(full).finish(t.Context()); !errors.Is(err, unix.ENOSPC) {
+		t.Errorf("full: got %v", err)
 	}
 }
